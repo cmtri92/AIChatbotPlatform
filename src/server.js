@@ -7,15 +7,6 @@ try {
     if (m && process.env[m[1]] === undefined && m[2] !== '') process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   }
 } catch { /* no .env */ }
-// Public URL auto-detection on common hosts (used for integration snippets & webhooks)
-process.env.PUBLIC_URL ||= process.env.RENDER_EXTERNAL_URL
-  || (process.env.CODESPACE_NAME && `https://${process.env.CODESPACE_NAME}-${process.env.PORT || 3000}.${process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN || 'app.github.dev'}`)
-  || '';
-// Never run a public deployment with the default token
-if (process.env.NODE_ENV === 'production' && (!process.env.ADMIN_TOKEN || process.env.ADMIN_TOKEN === 'admin')) {
-  console.error('FATAL: set a strong ADMIN_TOKEN environment variable before running in production.');
-  process.exit(1);
-}
 const express = require('express');
 const store = require('./store');
 const { seedIfEmpty } = require('./seed');
