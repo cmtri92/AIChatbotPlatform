@@ -1,0 +1,7 @@
+# Automatic HTTPS (Let's Encrypt) for your domain
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy mychatbot:3000 {
+		flush_interval -1   # stream Server-Sent Events (webchat & live inbox) immediately
+	}
+}

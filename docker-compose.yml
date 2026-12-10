@@ -1,10 +1,13 @@
 services:
   mychatbot:
     build: .
-    ports: ["3000:3000"]
+    image: mychatbot:latest
+    ports: ["${HOST_PORT:-3000}:3000"]
     env_file: .env
     environment:
       DATA_FILE: /data/db.json
+      # Refuse to start without a console password
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env}
     volumes: ["mychatbot-data:/data"]
     restart: unless-stopped
 volumes:

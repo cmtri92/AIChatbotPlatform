@@ -41,8 +41,14 @@ You can also set the provider per agent in **AI Agents → LLM**. Store keys in 
 ### Docker
 
 ```bash
-cp .env.example .env && docker compose up -d --build
+cp .env.example .env          # set ADMIN_TOKEN (required) and your LLM key
+docker compose up -d --build  # http://localhost:3000
+
+# with automatic HTTPS on your domain (set DOMAIN and PUBLIC_URL in .env)
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 ```
+
+📘 **Full guide:** [docs/DEPLOY-DOCKER.md](docs/DEPLOY-DOCKER.md) covers VPS setup, HTTPS with Caddy or Nginx, backups and restore, updates, the GitHub Container Registry and troubleshooting.
 
 ## Deploying to channels
 
