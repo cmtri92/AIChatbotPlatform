@@ -5,7 +5,9 @@
 // and, for PostgreSQL, a periodic full diff catches any in-place mutation that was not touched.
 const crypto = require('crypto');
 
-const backend = process.env.DATABASE_URL ? require('./persistence/postgres') : require('./persistence/json');
+// PostgreSQL when DATABASE_URL (a URL) or PGHOST (separate PG* variables — safe for any password) is set
+const usePostgres = !!(process.env.DATABASE_URL || process.env.PGHOST);
+const backend = usePostgres ? require('./persistence/postgres') : require('./persistence/json');
 
 const COLLECTIONS = [
   'projects', 'users', 'settings', 'audit',

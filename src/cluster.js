@@ -12,13 +12,16 @@ const UNLOCK = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call(
 let cmd = null, sub = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+let started = false;
 async function init(store, bus) {
-  if (!enabled) return;
+  if (!enabled || started) return;
   const Redis = require('ioredis');
+  if (cmd) { cmd.disconnect(); sub.disconnect(); }
   const opts = { maxRetriesPerRequest: 3, enableReadyCheck: true, lazyConnect: true };
   cmd = new Redis(process.env.REDIS_URL, opts);
   sub = new Redis(process.env.REDIS_URL, opts);
   for (const c of [cmd, sub]) c.on('error', (e) => console.error('[redis]', e.message));
+  try { new URL(process.env.REDIS_URL); } catch { throw new Error('REDIS_URL is not a valid URL'); }
   await cmd.connect(); await sub.connect();
   await sub.subscribe('mcb:bus', 'mcb:changes');
 
@@ -51,6 +54,7 @@ async function init(store, bus) {
       if (!scheduled) { scheduled = true; setImmediate(drain); }
     }
   });
+  started = true;
   console.log(`[cluster] Redis connected — instance ${instanceId}`);
 }
 

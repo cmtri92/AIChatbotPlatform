@@ -9,7 +9,7 @@ const path = require('path');
   const args = process.argv.slice(2);
   const force = args.includes('--force');
   const file = args.find((a) => !a.startsWith('--')) || process.env.DATA_FILE || path.join(__dirname, '..', 'data', 'db.json');
-  if (!process.env.DATABASE_URL) { console.error('Set DATABASE_URL'); process.exit(1); }
+  if (!process.env.DATABASE_URL && !process.env.PGHOST) { console.error('Set DATABASE_URL (or PGHOST/PGUSER/PGPASSWORD/PGDATABASE)'); process.exit(1); }
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
   const pg = require('../src/persistence/postgres');
   await pg.init();

@@ -122,9 +122,19 @@ async function retention() {
 // ---- startup ----
 let shuttingDown = false;
 let server = null;
+async function retry(name, fn, attempts = Number(process.env.STARTUP_RETRIES || 20)) {
+  for (let i = 1; ; i++) {
+    try { return await fn(); } catch (e) {
+      console.error(`[startup] ${name} not available (attempt ${i}/${attempts}): ${e.message}`);
+      if (i >= attempts) throw new Error(`${name}: ${e.message}`);
+      await new Promise((r) => setTimeout(r, Math.min(1000 * i, 5000)));
+    }
+  }
+}
 const ready = (async () => {
-  await store.init();
-  await cluster.init(store, bus);
+  console.log(`Starting MyChatBot — storage: ${store.backend.kind}${cluster.enabled ? ' + Redis' : ''}`);
+  await retry('database', () => store.init());
+  await retry('redis', () => cluster.init(store, bus));
   // first start: seed demo + admin exactly once, even when several instances boot together
   await cluster.withLock('bootstrap', async () => {
     if (cluster.enabled) await store.reload();
@@ -151,7 +161,7 @@ async function shutdown(signal) {
 }
 
 if (require.main === module) {
-  ready.catch((e) => { console.error('Startup failed:', e.message); process.exit(1); });
+  ready.catch((e) => { console.error(`\nStartup failed: ${e.message}\nCheck your .env (see docs/DEPLOY-DOCKER.md → Troubleshooting).`); process.exit(1); });
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => shutdown(sig));
   ready.then(() => server = app.listen(PORT, () => {
     console.log(`  Storage: ${store.backend.kind}${cluster.enabled ? ` · cluster mode (Redis) · instance ${cluster.instanceId}` : ''}`);

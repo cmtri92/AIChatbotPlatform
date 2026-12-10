@@ -21,8 +21,18 @@ let pool = null;
 module.exports = {
   kind: 'postgres',
   async init() {
+    if (pool) { await pool.end().catch(() => {}); pool = null; }
     const ssl = /sslmode=require|ssl=true/.test(process.env.DATABASE_URL || '') || process.env.PGSSL === 'true' ? { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED !== 'false' } : undefined;
-    pool = new Pool({ connectionString: process.env.DATABASE_URL, max: Number(process.env.PG_POOL_SIZE || 10), ssl });
+    // DATABASE_URL, or the standard PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE variables (no URL-encoding needed)
+    const cfg = process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : {};
+    if (cfg.connectionString) {
+      let u; try { u = new URL(cfg.connectionString); } catch { u = null; }
+      // a raw '#', '@', '/' or '?' in the password silently breaks the URL (e.g. host becomes part of the password)
+      if (!u || u.hash || !u.hostname || (u.password && /[@/]/.test(decodeURIComponent(u.hostname)))) {
+        throw new Error('DATABASE_URL is not valid — the password probably contains special characters (# @ / ? %). URL-encode them, or use PGHOST/PGUSER/PGPASSWORD/PGDATABASE instead (docker-compose.yml does this for you).');
+      }
+    }
+    pool = new Pool({ ...cfg, max: Number(process.env.PG_POOL_SIZE || 10), ssl, connectionTimeoutMillis: 10000 });
     pool.on('error', (e) => console.error('[postgres]', e.message));
     const c = await pool.connect();
     try {

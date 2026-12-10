@@ -75,7 +75,7 @@ DEFAULT_LLM_PROVIDER=mock     # or openai / anthropic / azureOpenAI / openaiComp
 OPENAI_API_KEY=               # if you use OpenAI
 ```
 
-Generate random values with `openssl rand -hex 32`. On Windows PowerShell, use `-join ((48..57)+(97..122) | Get-Random -Count 32 | % {[char]$_})`.
+Generate random values with `openssl rand -hex 32`. Any characters are allowed. Put each comment on its own line (never after a value), and don't use quotes. On Windows PowerShell, use `-join ((48..57)+(97..122) | Get-Random -Count 32 | % {[char]$_})`.
 
 > Compose refuses to start when a required value is missing, which protects you from running with default passwords. Keep `.env` out of git; it is already in `.gitignore` and `.dockerignore`.
 
@@ -214,8 +214,10 @@ Each instance keeps the working data set in memory and loads it at start. This s
 | Symptom | Fix |
 |---|---|
 | `required variable … is missing a value` | Set that variable in `.env` |
+| App shows `Restarting (1)` | Run `docker compose logs mychatbot --tail 30`. The last lines start with `Startup failed:` and say what is wrong |
+| `password authentication failed for user "mychatbot"` (in the logs) | The database volume was created with a different `POSTGRES_PASSWORD`. PostgreSQL keeps the **first** password. Put the original back in `.env`, or wipe the database with `docker compose down -v` (deletes all data) and run `docker compose up -d` again |
+| `DATABASE_URL is not valid` | Only if you set `DATABASE_URL` yourself: URL-encode special characters in the password, or use `PGHOST` / `PGUSER` / `PGPASSWORD` / `PGDATABASE` |
 | App container "unhealthy" | `docker compose logs mychatbot`. `/ready` shows which check fails (database or redis) |
-| `password authentication failed for user "mychatbot"` | `POSTGRES_PASSWORD` changed after the database volume was created. Use the original value, or (destroying data) `docker compose down -v` |
 | Logins stop working after scaling | `SESSION_SECRET` must be set (the same for every instance) |
 | Webchat replies only arrive after reload | A proxy is buffering. Use the Caddy add-on or `proxy_buffering off` |
 | `429 Too many requests` | A rate limit was hit; raise `RATE_LIMIT_*` if it's legitimate traffic |

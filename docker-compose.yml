@@ -11,10 +11,18 @@ services:
     image: ${IMAGE:-mychatbot:latest}
     env_file: .env
     environment:
-      DATABASE_URL: postgres://mychatbot:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mychatbot
+      # separate PG* variables: works with any characters in the password
+      DATABASE_URL: ""
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: mychatbot
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: mychatbot
       REDIS_URL: redis://redis:6379
+      DATA_FILE: /data/db.json
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env}
-      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env (openssl rand -hex 32)}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
     ports: ["${HOST_PORT:-3000}:3000"]
     depends_on:
       postgres: { condition: service_healthy }
