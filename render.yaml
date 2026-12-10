@@ -1,0 +1,24 @@
+# Render Blueprint — one-click deploy from GitHub.
+# Dashboard → New → Blueprint → pick this repo (or use the "Deploy to Render" button in README).
+services:
+  - type: web
+    name: aichatbotplatform
+    runtime: node
+    plan: free            # free: sleeps after 15 min idle, data resets on restart. Use "starter" + a disk for persistence.
+    region: singapore
+    branch: main
+    autoDeploy: true      # every push to main redeploys
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_TOKEN    # console password — Render asks you for it on first deploy
+        sync: false
+      - key: DEFAULT_LLM_PROVIDER
+        value: mock         # change to openai / anthropic after adding a key
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false

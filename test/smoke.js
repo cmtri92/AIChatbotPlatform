@@ -23,7 +23,7 @@ const step = async (name, fn) => { await fn(); passed++; console.log('  ✓', na
 (async () => {
   const server = app.listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
-  process.env.PUBLIC_URL = base;
+  process.env.PUBLIC_URL = base; process.env.PORT = String(server.address().port);
   try {
     const eps = await api('GET', '/api/endpoints');
     const web = eps.find((e) => e.channel === 'webchat');

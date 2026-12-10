@@ -38,6 +38,32 @@ cp .env.example .env
 
 You can also set the provider per agent in **AI Agents → LLM**. Store keys in environment variables and reference them by name (`apiKeyEnv`).
 
+## Deploy from GitHub and open it on the web
+
+GitHub Pages only serves static files. This platform needs a running Node.js server for the chat engine, live inbox and webhooks, so it is deployed from this repo to a Node host.
+
+### Option A — Render (public URL, free tier)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/cmtri92/AIChatbotPlatform)
+
+1. Click the button and sign in to Render with GitHub. Render reads `render.yaml` from the repo.
+2. When asked, enter an **ADMIN_TOKEN**. This is your console password; choose a strong one. API keys are optional.
+3. Click **Apply**. After the build finishes, open `https://<service-name>.onrender.com` and sign in with your token.
+   - Webchat demo: `https://<service-name>.onrender.com/webchat/demo.html`
+4. Every push to `main` redeploys automatically.
+
+> **Free plan limits:** the service sleeps after 15 minutes without traffic, and the first visit afterwards takes about a minute to wake it. The free filesystem is temporary, so agents, flows and conversations reset to the demo project on every restart or redeploy. Use **Snapshots → Export** to keep your work, and import it again after a restart. For permanent data, switch to a paid instance and attach a disk with `DATA_FILE=/var/data/db.json`, or move storage to Postgres (see the roadmap below).
+
+### Option B — GitHub Codespaces (runs inside GitHub, for development)
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/cmtri92/AIChatbotPlatform)
+
+The dev container installs dependencies and runs `npm start`, then opens the console in a browser tab (token `admin`). Forwarded ports are private to your GitHub account by default. To let other people test the webchat, set port 3000 to **Public** in the *Ports* tab. A codespace stops when idle, so this option is for building and demos, not for 24/7 hosting.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs the end-to-end test suite on every push and pull request.
+
 ### Docker
 
 ```bash
@@ -100,7 +126,7 @@ The following can be used in flow texts, HTTP nodes and tools:
 - `{{context.*}}`: the conversation context (answers, API results)
 - `{{input.text}}`: the current user message
 - `{{user.id}}` and `{{conversation.id}}` / `{{conversation.channel}}`
-- `{{system.baseUrl}}` and `{{system.now}}`
+- `{{system.baseUrl}}` (this server, internal), `{{system.publicUrl}}` and `{{system.now}}`
 - `{{args.*}}`: tool arguments (in agent tools only)
 
 ## Management API
