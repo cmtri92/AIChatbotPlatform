@@ -5,6 +5,7 @@ const { bus } = require('../bus');
 const { runFlowTurn } = require('./flowEngine');
 const profiles = require('./profiles');
 const { R, runWith } = require('./resolver');
+const cluster = require('../cluster');
 const { runAgentChain } = require('./agentRunner');
 
 const MAX_MESSAGES = 1000;
@@ -32,7 +33,7 @@ function addMessage(conv, msg) {
   conv.messages.push(m);
   if (conv.messages.length > MAX_MESSAGES) conv.messages.splice(0, conv.messages.length - MAX_MESSAGES);
   store.touch(conv);
-  bus.emit('message', { conversationId: conv.id, projectId: conv.projectId, endpointId: conv.endpointId, channel: conv.channel, message: m });
+  bus.emit('message', { conversationId: conv.id, projectId: conv.projectId, endpointId: conv.endpointId, externalId: conv.externalId, channel: conv.channel, message: m });
   return m;
 }
 
@@ -73,7 +74,32 @@ async function runBot(conv, input) {
  * Process one inbound user message.
  * @returns {Promise<{conversation, outputs: Array<{text,data}>}>}
  */
-async function handleInbound({ endpoint, externalId, userId, text, data, profile, channel, channelData }) {
+/**
+ * Process one inbound user message. Messages of the same conversation are processed one at a time
+ * (in-process, and across instances when Redis is configured).
+ */
+async function handleInbound(args) {
+  const lockKey = `conv:${args.endpoint.id}:${args.externalId}`;
+  return cluster.withLock(lockKey, async () => {
+    // another instance may have handled the previous message: read the freshest state first
+    if (cluster.enabled) await store.refreshOne('conversations', { endpointId: args.endpoint.id, externalId: String(args.externalId) });
+    const r = await handleInboundUnlocked(args);
+    if (cluster.enabled) await store.flush(); // make our changes visible before releasing the lock
+    return r;
+  });
+}
+
+// Run an operator action (reply, close, …) on a conversation under the same lock
+async function withConversation(conv, fn) {
+  return cluster.withLock(`conv:${conv.endpointId}:${conv.externalId}`, async () => {
+    if (cluster.enabled) await store.refreshOne('conversations', { endpointId: conv.endpointId, externalId: String(conv.externalId) });
+    const r = await fn(store.get('conversations', conv.id) || conv);
+    if (cluster.enabled) await store.flush();
+    return r;
+  });
+}
+
+async function handleInboundUnlocked({ endpoint, externalId, userId, text, data, profile, channel, channelData }) {
   const conv = findOrCreate({ endpoint, channel, externalId, userId, profile });
   if (channelData) conv.channelData = channelData;
   // keep target in sync with endpoint config for new turns
@@ -155,4 +181,4 @@ function close(conv, agentName) {
   }
 }
 
-module.exports = { handleInbound, liveReply, setStatus, summary, startHandover, addMessage, addNote, close };
+module.exports = { handleInbound, withConversation, liveReply, setStatus, summary, startHandover, addMessage, addNote, close };

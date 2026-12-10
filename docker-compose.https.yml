@@ -1,7 +1,12 @@
-# HTTPS add-on: docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+# HTTPS + load balancer add-on (Caddy). Works with any number of app instances:
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --scale mychatbot=3
+# Set DOMAIN=chat.example.com in .env for automatic Let's Encrypt certificates,
+# or DOMAIN=:80 to load-balance over plain HTTP (e.g. behind another TLS proxy).
 services:
   mychatbot:
     ports: !reset []          # only reachable through Caddy
+    environment:
+      HSTS: ${HSTS:-true}
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

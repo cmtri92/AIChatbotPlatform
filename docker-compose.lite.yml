@@ -1,0 +1,22 @@
+# Lite: a single container storing data in a JSON file (no PostgreSQL/Redis).
+# Good for demos and small installs. Cannot be scaled to several instances.
+#   docker compose -f docker-compose.lite.yml up -d --build
+name: mychatbot-lite
+
+services:
+  mychatbot:
+    build: .
+    image: ${IMAGE:-mychatbot:latest}
+    ports: ["${HOST_PORT:-3000}:3000"]
+    env_file: .env
+    environment:
+      DATA_FILE: /data/db.json
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env}
+    volumes: ["mychatbot-data:/data"]
+    stop_grace_period: 20s
+    restart: unless-stopped
+
+volumes:
+  mychatbot-data:

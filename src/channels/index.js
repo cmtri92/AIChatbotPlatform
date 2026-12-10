@@ -54,7 +54,8 @@ async function deliver(conv, message) {
     }
   } catch (e) { console.error(`[deliver ${ep.channel}]`, e.message); }
 }
-bus.on('message', ({ conversationId, channel, message }) => {
+bus.on('message', ({ conversationId, channel, message, __remote }) => {
+  if (__remote) return; // the instance that created the message delivers it
   if (!OUTBOUND_ROLES.has(message.role) || !PUSH_CHANNELS.includes(channel)) return;
   const conv = store.get('conversations', conversationId);
   if (conv) deliver(conv, message);
@@ -74,10 +75,9 @@ router.get('/:endpointId/webchat/stream', (req, res) => {
   const sid = String(req.query.sessionId || '');
   if (!sid) return res.status(400).end();
   const sse = openSSE(req, res);
-  const onMsg = ({ endpointId, message, conversationId }) => {
+  const onMsg = ({ endpointId, message, externalId }) => {
     if (endpointId !== ep.id || !OUTBOUND_ROLES.has(message.role)) return;
-    const conv = store.get('conversations', conversationId);
-    if (conv?.externalId === sid) sse.send('message', { role: message.role, text: message.text, data: message.data || null, ts: message.ts, id: message.id });
+    if (String(externalId) === sid) sse.send('message', { role: message.role, text: message.text, data: message.data || null, ts: message.ts, id: message.id });
   };
   bus.on('message', onMsg);
   sse.onClose(() => bus.off('message', onMsg));

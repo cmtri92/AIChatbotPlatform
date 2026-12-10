@@ -6,8 +6,11 @@ process.env.DATA_FILE = path.join(os.tmpdir(), `mychatbot-test-${Date.now()}.jso
 process.env.DEFAULT_LLM_PROVIDER = 'mock';
 process.env.ADMIN_TOKEN = 'test-token';
 
+if (process.env.TEST_DATABASE_URL) process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+process.env.RATE_LIMIT_ENDPOINT_PER_MIN = process.env.RATE_LIMIT_ENDPOINT_PER_MIN || '100000';
+process.env.RATE_LIMIT_LOGIN_PER_5MIN = process.env.RATE_LIMIT_LOGIN_PER_5MIN || '100000';
 const assert = require('assert');
-const { app } = require('../src/server');
+const { app, ready } = require('../src/server');
 
 let base;
 const api = async (method, p, body) => {
@@ -21,6 +24,13 @@ let passed = 0;
 const step = async (name, fn) => { await fn(); passed++; console.log('  ✓', name); };
 
 (async () => {
+  if (process.env.DATABASE_URL) { // start from an empty database
+    const { Client } = require('pg'); const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+    await c.query('DROP TABLE IF EXISTS documents, schema_migrations'); await c.end();
+  }
+  if (process.env.REDIS_URL) { const Redis = require('ioredis'); const r = new Redis(process.env.REDIS_URL); await r.flushdb(); await r.quit(); }
+  await ready;
+  console.log(`Storage: ${require('../src/store').backend.kind}${process.env.REDIS_URL ? ' + Redis' : ''}`);
   const server = app.listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
   process.env.PUBLIC_URL = base;

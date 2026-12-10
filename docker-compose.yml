@@ -1,14 +1,58 @@
+# Production stack: MyChatBot + PostgreSQL + Redis
+#   cp .env.example .env   (set ADMIN_TOKEN, ADMIN_PASSWORD, SESSION_SECRET, POSTGRES_PASSWORD)
+#   docker compose up -d --build
+# HTTPS + load balancing over several app instances:
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --scale mychatbot=3
+name: mychatbot
+
 services:
   mychatbot:
     build: .
-    image: mychatbot:latest
-    ports: ["${HOST_PORT:-3000}:3000"]
+    image: ${IMAGE:-mychatbot:latest}
     env_file: .env
     environment:
-      DATA_FILE: /data/db.json
-      # Refuse to start without a console password
+      DATABASE_URL: postgres://mychatbot:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mychatbot
+      REDIS_URL: redis://redis:6379
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env}
-    volumes: ["mychatbot-data:/data"]
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env (openssl rand -hex 32)}
+    ports: ["${HOST_PORT:-3000}:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    stop_grace_period: 20s
     restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: mychatbot
+      POSTGRES_USER: mychatbot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mychatbot -d mychatbot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
 volumes:
-  mychatbot-data:
+  pgdata:
+  redisdata:

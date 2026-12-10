@@ -1,10 +1,12 @@
-// Simple durable JSON document store. Swap for Postgres/Mongo in production —
-// every access goes through this module, so only this file needs replacing.
-const fs = require('fs');
-const path = require('path');
+// Document store: an in-memory working set with write-through persistence.
+//   backend = JSON file (default, single instance)  |  PostgreSQL (DATABASE_URL set)
+// The API stays synchronous for the engine (list/get/insert/update/touch/remove); writes are
+// batched and flushed asynchronously. Changed rows are tracked explicitly (insert/update/touch/remove)
+// and, for PostgreSQL, a periodic full diff catches any in-place mutation that was not touched.
 const crypto = require('crypto');
 
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, '..', 'data', 'db.json');
+const backend = process.env.DATABASE_URL ? require('./persistence/postgres') : require('./persistence/json');
+
 const COLLECTIONS = [
   'projects', 'users', 'settings', 'audit',
   'agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources', 'lexicons',
@@ -16,16 +18,38 @@ const PROJECT_COLLECTIONS = ['agents', 'flows', 'endpoints', 'knowledgeStores', 
 const SCOPED_COLLECTIONS = [...PROJECT_COLLECTIONS, 'conversations', 'profiles', 'snapshots', 'simulations', 'simulationRuns', 'xappSessions'];
 
 let db = {};
+for (const c of COLLECTIONS) db[c] = [];
+let ready = false;
 let timer = null;
+let flushing = Promise.resolve();
+const dirty = new Map();    // "col\0id" -> col
+const deleted = new Map();  // "col\0id" -> col
+const hashes = new Map();   // "col\0id" -> hash of last saved JSON (postgres only)
+const listeners = { saved: [] };
+const rowCol = new WeakMap(); // row object -> collection (fast touch())
 
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 const now = () => new Date().toISOString();
 const clone = (o) => JSON.parse(JSON.stringify(o));
+const key = (col, id) => `${col}\u0000${id}`;
+const hashOf = (row) => crypto.createHash('sha1').update(JSON.stringify(row)).digest('base64');
 
-function load() {
-  try { db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { db = {}; }
-  for (const c of COLLECTIONS) if (!Array.isArray(db[c])) db[c] = [];
+function markDirty(col, row) { if (!row) return; const k = key(col, row.id); deleted.delete(k); dirty.set(k, col); persist(); }
+function markDeleted(col, id) { const k = key(col, id); dirty.delete(k); deleted.set(k, col); hashes.delete(k); persist(); }
+function persist() { if (ready && !timer) timer = setTimeout(() => { timer = null; flush().catch(() => {}); }, Number(process.env.FLUSH_MS || 150)); }
+
+async function init() {
+  if (ready) return;
+  await backend.init();
+  const loaded = await backend.load(COLLECTIONS);
+  for (const c of COLLECTIONS) { db[c] = Array.isArray(loaded[c]) ? loaded[c] : []; for (const r of db[c]) rowCol.set(r, c); }
+  if (backend.kind === 'postgres') for (const c of COLLECTIONS) for (const r of db[c]) hashes.set(key(c, r.id), hashOf(r));
+  ready = true;
   migrate();
+  if (backend.kind === 'postgres') {
+    const iv = setInterval(() => { fullDiff(); }, Number(process.env.FULL_SYNC_MS || 30000));
+    iv.unref();
+  }
 }
 
 // v1/v2 data had no projects: move everything into a "Default project"
@@ -33,19 +57,50 @@ function migrate() {
   const orphan = SCOPED_COLLECTIONS.some((c) => db[c].some((r) => !r.projectId));
   if (!orphan) return;
   let p = db.projects[0];
-  if (!p) { p = { id: newId('proj'), name: 'Default project', description: 'Migrated data', createdAt: now(), updatedAt: now() }; db.projects.push(p); }
-  for (const c of SCOPED_COLLECTIONS) for (const r of db[c]) if (!r.projectId) r.projectId = p.id;
-  persist();
+  if (!p) { p = { id: newId('proj'), name: 'Default project', description: 'Migrated data', createdAt: now(), updatedAt: now() }; db.projects.push(p); rowCol.set(p, 'projects'); markDirty('projects', p); }
+  for (const c of SCOPED_COLLECTIONS) for (const r of db[c]) if (!r.projectId) { r.projectId = p.id; markDirty(c, r); }
 }
 
-function flush() {
-  clearTimeout(timer); timer = null;
-  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-  const tmp = DATA_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, DATA_FILE);
+// Catch rows that were mutated in place without touch()
+function fullDiff() {
+  if (backend.kind !== 'postgres') return 0;
+  let n = 0;
+  for (const c of COLLECTIONS) for (const r of db[c]) {
+    const k = key(c, r.id);
+    if (dirty.has(k)) continue;
+    if (hashes.get(k) !== hashOf(r)) { dirty.set(k, c); n++; }
+  }
+  if (n) persist();
+  return n;
 }
-function persist() { if (!timer) timer = setTimeout(flush, 150); }
+
+// Persist pending changes. Serialized; on failure the changes are re-queued.
+function flush() {
+  flushing = flushing.then(async () => {
+    if (!dirty.size && !deleted.size) return;
+    const ups = [...dirty.entries()]; const dels = [...deleted.entries()];
+    dirty.clear(); deleted.clear();
+    const upserts = [];
+    const index = new Map();
+    for (const [k, col] of ups) {
+      if (!index.has(col)) index.set(col, new Map(db[col].map((r) => [r.id, r])));
+      const row = index.get(col).get(k.split('\u0000')[1]);
+      if (row) upserts.push({ col, row });
+    }
+    const deletes = dels.map(([k, col]) => ({ col, id: k.split('\u0000')[1] }));
+    try {
+      await backend.save({ upserts, deletes, db });
+      if (backend.kind === 'postgres') for (const u of upserts) hashes.set(key(u.col, u.row.id), hashOf(u.row));
+      for (const f of listeners.saved) { try { f({ upserts: upserts.map((u) => ({ col: u.col, id: u.row.id })), deletes }); } catch { /* ignore */ } }
+    } catch (e) {
+      console.error('[store] save failed, will retry:', e.message);
+      for (const [k, col] of ups) if (!deleted.has(k)) dirty.set(k, col);
+      for (const [k, col] of dels) if (!dirty.has(k)) deleted.set(k, col);
+      setTimeout(() => flush().catch(() => {}), 2000).unref();
+    }
+  });
+  return flushing;
+}
 
 function list(col, filter) {
   const rows = db[col] || [];
@@ -54,20 +109,30 @@ function list(col, filter) {
 function get(col, id) { return (db[col] || []).find((r) => r.id === id) || null; }
 function insert(col, obj, prefix) {
   const row = { id: obj.id || newId(prefix || col.slice(0, 3)), ...obj, createdAt: now(), updatedAt: now() };
-  db[col].push(row); persist(); return row;
+  db[col].push(row); rowCol.set(row, col); markDirty(col, row); return row;
 }
 function update(col, id, patch) {
   const row = get(col, id); if (!row) return null;
-  Object.assign(row, patch, { id, updatedAt: now() }); persist(); return row;
+  Object.assign(row, patch, { id, updatedAt: now() }); markDirty(col, row); return row;
 }
-function touch(row) { row.updatedAt = now(); persist(); return row; }
+// Mark a row (mutated in place) as changed. Works for any collection.
+function touch(row) {
+  row.updatedAt = now();
+  let c = rowCol.get(row);
+  if (!c) { c = COLLECTIONS.find((x) => db[x].includes(row)); if (c) rowCol.set(row, c); }
+  if (c) markDirty(c, row);
+  return row;
+}
 function remove(col, id) {
   const i = (db[col] || []).findIndex((r) => r.id === id);
-  if (i < 0) return false; db[col].splice(i, 1); persist(); return true;
+  if (i < 0) return false; db[col].splice(i, 1); markDeleted(col, id); return true;
 }
 function removeWhere(col, filter) {
-  const before = db[col].length; db[col] = db[col].filter((r) => !filter(r));
-  if (db[col].length !== before) persist(); return before - db[col].length;
+  const gone = db[col].filter(filter);
+  if (!gone.length) return 0;
+  db[col] = db[col].filter((r) => !filter(r));
+  for (const r of gone) markDeleted(col, r.id);
+  return gone.length;
 }
 
 // ----- project packages (snapshots, export/import) -----
@@ -90,10 +155,9 @@ function importProject(projectId, data) {
   }
   const clean = JSON.parse(json);
   for (const c of PROJECT_COLLECTIONS) {
-    db[c] = db[c].filter((r) => r.projectId !== projectId);
-    for (const r of clean[c]) db[c].push({ ...r, projectId });
+    removeWhere(c, (r) => r.projectId === projectId);
+    for (const r of clean[c]) { const row = { ...r, projectId }; db[c].push(row); rowCol.set(row, c); markDirty(c, row); }
   }
-  persist();
 }
 function deleteProject(projectId) {
   for (const c of SCOPED_COLLECTIONS) removeWhere(c, (r) => r.projectId === projectId);
@@ -102,14 +166,56 @@ function deleteProject(projectId) {
 function isEmpty() { return db.projects.length === 0 && PROJECT_COLLECTIONS.every((c) => db[c].length === 0); }
 
 // key/value settings (e.g. session secret)
-function setting(key, init) {
-  let s = db.settings.find((x) => x.key === key);
-  if (!s && init !== undefined) { s = { id: newId('set'), key, value: typeof init === 'function' ? init() : init }; db.settings.push(s); persist(); }
+function setting(k, init) {
+  let s = db.settings.find((x) => x.key === k);
+  if (!s && init !== undefined) { s = { id: newId('set'), key: k, value: typeof init === 'function' ? init() : init }; db.settings.push(s); rowCol.set(s, 'settings'); markDirty('settings', s); }
   return s ? s.value : undefined;
 }
 
-load();
-process.on('exit', () => { if (timer) flush(); });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { if (timer) flush(); process.exit(0); });
+// ----- multi-instance support (used by ./cluster.js) -----
+// Apply a row changed by another instance (row = null → deleted). Keeps object identity.
+function applyRemote(col, id, row) {
+  if (!db[col]) return;
+  const k = key(col, id);
+  if (dirty.has(k)) return; // we have newer local changes queued
+  const i = db[col].findIndex((r) => r.id === id);
+  if (!row) { if (i >= 0) db[col].splice(i, 1); hashes.delete(k); return; }
+  if (i >= 0) { const cur = db[col][i]; for (const p of Object.keys(cur)) if (!(p in row)) delete cur[p]; Object.assign(cur, row); }
+  else { db[col].push(row); rowCol.set(row, col); }
+  hashes.set(k, hashOf(row));
+}
+async function refreshRows(items) {
+  const rows = await backend.loadRows(items);
+  const found = new Set(rows.map((r) => key(r.col, r.id)));
+  for (const r of rows) applyRemote(r.col, r.id, r.row);
+  for (const it of items) if (!found.has(key(it.col, it.id))) applyRemote(it.col, it.id, null);
+}
+// Read the freshest copy of a row matching `match` straight from the database and merge it in memory.
+async function refreshOne(col, match) {
+  const row = await backend.findOne(col, match);
+  if (row) applyRemote(col, row.id, row);
+  return row ? get(col, row.id) : null;
+}
+const onSaved = (f) => listeners.saved.push(f);
 
-module.exports = { list, get, insert, update, touch, remove, removeWhere, newId, now, clone, exportProject, importProject, deleteProject, isEmpty, flush, setting, PROJECT_COLLECTIONS, SCOPED_COLLECTIONS };
+// Re-read everything from the backend (startup only, e.g. after waiting for another instance to bootstrap)
+async function reload() {
+  const loaded = await backend.load(COLLECTIONS);
+  hashes.clear();
+  for (const c of COLLECTIONS) {
+    db[c] = Array.isArray(loaded[c]) ? loaded[c] : [];
+    for (const r of db[c]) { rowCol.set(r, c); if (backend.kind === 'postgres') hashes.set(key(c, r.id), hashOf(r)); }
+  }
+  migrate();
+}
+
+async function close() { await flush(); await backend.close(); }
+
+// JSON backend: also write synchronously on exit so nothing is lost
+process.on('exit', () => { if (backend.kind === 'json' && ready && (dirty.size || deleted.size)) { try { backend.saveSync(db); } catch { /* ignore */ } } });
+
+module.exports = {
+  init, reload, flush, close, list, get, insert, update, touch, remove, removeWhere, newId, now, clone,
+  exportProject, importProject, deleteProject, isEmpty, setting, applyRemote, refreshRows, refreshOne, onSaved, fullDiff,
+  backend, isReady: () => ready, PROJECT_COLLECTIONS, SCOPED_COLLECTIONS,
+};

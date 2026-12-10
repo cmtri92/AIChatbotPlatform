@@ -9,6 +9,8 @@ try {
 } catch { /* no .env */ }
 const express = require('express');
 const store = require('./store');
+const cluster = require('./cluster');
+const { bus } = require('./bus');
 const { seedIfEmpty } = require('./seed');
 const channels = require('./channels');
 const api = require('./routes/api');
@@ -16,6 +18,28 @@ const api = require('./routes/api');
 const PORT = Number(process.env.PORT || 3000);
 const app = express();
 app.disable('x-powered-by');
+// Behind Docker/Caddy/Nginx: trust private-network proxies for client IPs (rate limits, logs)
+app.set('trust proxy', process.env.TRUST_PROXY ?? 'loopback, linklocal, uniquelocal');
+
+// ---- security headers ----
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' });
+  if (process.env.HSTS === 'true') res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+const consoleHeaders = (req, res, next) => {
+  // the console must not be framed; scripts only from this origin
+  res.set({ 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
+  next();
+};
+
+// ---- rate limits (per client IP; shared across instances with Redis) ----
+const RL_EP = Number(process.env.RATE_LIMIT_ENDPOINT_PER_MIN ?? 120);
+const RL_LOGIN = Number(process.env.RATE_LIMIT_LOGIN_PER_5MIN ?? 10);
+app.use('/ep', cluster.rateLimit({ name: 'ep', limit: RL_EP, windowSec: 60, keyFn: (req) => `${req.ip}:${req.path.split('/')[1] || ''}` }));
+app.post('/api/auth/login', cluster.rateLimit({ name: 'login', limit: RL_LOGIN, windowSec: 300 }));
+app.post('/xapp/:token/submit', cluster.rateLimit({ name: 'xapp', limit: 20, windowSec: 60 }));
+
 app.use(express.json({ limit: '5mb', verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); } }));
 
 // Permissive CORS for the public channel endpoints so the webchat widget can be embedded anywhere.
@@ -25,7 +49,15 @@ app.use('/ep', (req, res, next) => {
   next();
 });
 
-app.get('/health', (req, res) => res.json({ ok: true, uptime: process.uptime() }));
+// liveness: the process is up.  readiness: storage + Redis reachable (use for load balancers)
+app.get('/health', (req, res) => res.json({ ok: true, uptime: process.uptime(), instance: cluster.instanceId }));
+app.get('/ready', async (req, res) => {
+  const checks = { store: store.isReady(), database: false, redis: !cluster.enabled || false, shuttingDown };
+  try { checks.database = await store.backend.ping(); } catch { /* not ready */ }
+  try { if (cluster.enabled) checks.redis = await cluster.ping(); } catch { /* not ready */ }
+  const ok = checks.store && checks.database && checks.redis && !shuttingDown;
+  res.status(ok ? 200 : 503).json({ ok, backend: store.backend.kind, cluster: cluster.enabled, instance: cluster.instanceId, checks });
+});
 app.use('/api', api);
 app.use('/ep', channels.router);
 app.use('/xapp', require('./xapp').router);
@@ -72,18 +104,62 @@ app.get('/mock/orders/:id', (req, res) => {
 });
 
 app.use('/webchat', express.static(path.join(__dirname, '..', 'public', 'webchat')));
-app.use('/', express.static(path.join(__dirname, '..', 'public', 'console')));
+app.use('/', consoleHeaders, express.static(path.join(__dirname, '..', 'public', 'console')));
 
-seedIfEmpty();
-require('./auth').ensureAdmin();
+// ---- maintenance: data retention (runs on one instance) ----
+async function retention() {
+  const days = Number(process.env.CONVERSATION_RETENTION_DAYS || 0);
+  let removed = 0;
+  if (days > 0) {
+    const cutoff = new Date(Date.now() - days * 864e5).toISOString();
+    removed += store.removeWhere('conversations', (c) => c.updatedAt < cutoff && !['handover', 'human'].includes(c.status));
+  }
+  const dayAgo = new Date(Date.now() - 864e5).toISOString();
+  removed += store.removeWhere('xappSessions', (x) => x.expiresAt < dayAgo);
+  if (removed) console.log(`[retention] removed ${removed} old records`);
+}
+
+// ---- startup ----
+let shuttingDown = false;
+let server = null;
+const ready = (async () => {
+  await store.init();
+  await cluster.init(store, bus);
+  // first start: seed demo + admin exactly once, even when several instances boot together
+  await cluster.withLock('bootstrap', async () => {
+    if (cluster.enabled) await store.reload();
+    seedIfEmpty();
+    require('./auth').ensureAdmin();
+    require('./auth').secret(); // create the shared session-signing secret once
+    await store.flush();
+  }, { ttlMs: 60000, waitMs: 120000 });
+  const iv = setInterval(() => cluster.runExclusive('retention', 55 * 60e3, retention).catch((e) => console.error('[retention]', e.message)), 60 * 60e3);
+  iv.unref();
+})();
+
+async function shutdown(signal) {
+  if (shuttingDown) return; shuttingDown = true;
+  console.log(`${signal} received — shutting down gracefully`);
+  const force = setTimeout(() => { console.error('Forced exit'); process.exit(1); }, Number(process.env.SHUTDOWN_TIMEOUT_MS || 10000));
+  force.unref();
+  try {
+    if (server) { server.close(); server.closeIdleConnections?.(); setTimeout(() => server.closeAllConnections?.(), 2000).unref(); }
+    await store.close();
+    await cluster.close();
+  } catch (e) { console.error('[shutdown]', e.message); }
+  process.exit(0);
+}
 
 if (require.main === module) {
-  app.listen(PORT, () => {
+  ready.catch((e) => { console.error('Startup failed:', e.message); process.exit(1); });
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => shutdown(sig));
+  ready.then(() => server = app.listen(PORT, () => {
+    console.log(`  Storage: ${store.backend.kind}${cluster.enabled ? ` · cluster mode (Redis) · instance ${cluster.instanceId}` : ''}`);
     console.log(`MyChatBot running on http://localhost:${PORT}`);
     console.log(`  Console:  http://localhost:${PORT}/  (login: ${process.env.ADMIN_EMAIL || 'admin@mychatbot.local'} / ${process.env.ADMIN_PASSWORD || process.env.ADMIN_TOKEN ? '[ADMIN_PASSWORD]' : 'admin — change it!'})`);
     console.log(`  Webchat demo: http://localhost:${PORT}/webchat/demo.html`);
     console.log(`  Default LLM provider: ${process.env.DEFAULT_LLM_PROVIDER || 'mock'}`);
-  });
+  }));
 }
 
-module.exports = { app, store };
+module.exports = { app, store, ready, retention };

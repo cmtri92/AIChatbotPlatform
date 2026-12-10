@@ -985,7 +985,7 @@
         <div class="card stat"><div class="l">Containment</div><div class="v">${a.containmentRate == null ? '—' : a.containmentRate + '%'}</div><div class="muted small">no human needed</div></div>
       </div>
       <div class="grid g2">
-        <div class="card"><div class="row"><h2 style="flex:1;margin:0">Flow paths</h2><select id="insFlow" style="width:220px">${flows.map((f) => `<option value="${esc(f.id)}" ${f.id === flow?.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>${flow ? `<a class="btn sm" href="#/flows/${esc(flow.id)}" onclick="sessionStorage.setItem('mcb_overlay','1')">Show on chart</a>` : ''}</div>
+        <div class="card"><div class="row"><h2 style="flex:1;margin:0">Flow paths</h2><select id="insFlow" style="width:220px">${flows.map((f) => `<option value="${esc(f.id)}" ${f.id === flow?.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>${flow ? `<a class="btn sm" id="showChart" href="#/flows/${esc(flow.id)}">Show on chart</a>` : ''}</div>
           ${fi ? `<p class="muted small">${fi.conversations} conversations entered this flow · ${fi.withGoal} reached a goal. Drop-off = customer stopped answering at that step (idle 10 min, no goal).</p>
           <table><tr><th>Node</th><th>Reached</th><th></th><th>Drop-offs</th></tr>${rows.map((r) => `<tr><td><span style="color:${meta(r.n.type).color}">${esc(meta(r.n.type).icon)}</span> ${esc(r.n.label || r.n.id)}</td><td>${r.visits}</td><td style="width:35%"><div class="track"><div class="fill" style="width:${fi.conversations ? (r.visits / fi.conversations) * 100 : 0}%"></div></div></td><td>${r.dropOffs ? `<span class="pill handover">${r.dropOffs}</span>` : '<span class="muted">0</span>'}</td></tr>`).join('') || '<tr><td class="muted">No traffic yet</td></tr>'}</table>` : '<p class="muted">No flows</p>'}</div>
         <div class="card"><h2>Intent trainer <span class="muted small">messages the NLU did not understand</span></h2>
@@ -997,6 +997,7 @@
         <div class="card"><h2>Top intents</h2>${Object.entries(a.intents || {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<div class="hbar"><div class="lbl">${esc(k)}</div><div class="track"><div class="fill" style="width:${(v / Math.max(...Object.values(a.intents))) * 100}%"></div></div><div class="n">${v}</div></div>`).join('') || '<p class="muted">No data</p>'}</div></div>`;
     $('#insDays').onchange = (e) => { sessionStorage.setItem('mcb_ins_days', e.target.value); route(); };
     $('#insFlow') && ($('#insFlow').onchange = (e) => go('/insights/' + e.target.value));
+    $('#showChart') && ($('#showChart').onclick = () => sessionStorage.setItem('mcb_overlay', '1'));
     $$('[data-train]').forEach((b) => (b.onclick = safe(async () => {
       const u = un[b.dataset.train]; const intent = $(`.tr-int[data-i="${b.dataset.train}"]`).value.trim();
       if (!intent) return toast('Type or pick an intent', true);

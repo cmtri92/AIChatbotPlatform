@@ -86,4 +86,4 @@ function ensureAdmin() {
   console.log(`Created admin user ${email} (password from ADMIN_PASSWORD / ADMIN_TOKEN, default "admin")`);
 }
 
-module.exports = { ROLES, ROLE_INFO, hashPassword, verifyPassword, login, authenticate, can, ensureAdmin, publicUser };
+module.exports = { secret, ROLES, ROLE_INFO, hashPassword, verifyPassword, login, authenticate, can, ensureAdmin, publicUser };

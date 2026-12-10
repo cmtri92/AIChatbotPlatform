@@ -1,7 +1,16 @@
-# Automatic HTTPS (Let's Encrypt) for your domain
+# Automatic HTTPS (Let's Encrypt) for {$DOMAIN} and load balancing over all "mychatbot" containers.
 {$DOMAIN} {
 	encode gzip
-	reverse_proxy mychatbot:3000 {
-		flush_interval -1   # stream Server-Sent Events (webchat & live inbox) immediately
+	reverse_proxy {
+		# every scaled app container (Docker DNS returns one A record per replica)
+		dynamic a mychatbot 3000 {
+			refresh 5s
+		}
+		# sticky sessions keep a browser's realtime stream on one instance (not required for correctness)
+		lb_policy cookie mcb_lb
+		lb_retries 2
+		lb_try_duration 5s
+		# stream Server-Sent Events (webchat & live inbox) immediately
+		flush_interval -1
 	}
 }

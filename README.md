@@ -61,14 +61,17 @@ You can also set the provider per agent in **AI Agents → LLM**. Store keys in 
 ### Docker
 
 ```bash
-cp .env.example .env          # set ADMIN_TOKEN (required) and your LLM key
-docker compose up -d --build  # http://localhost:3000
+cp .env.example .env          # set ADMIN_TOKEN, ADMIN_PASSWORD, SESSION_SECRET, POSTGRES_PASSWORD (+ LLM key)
+docker compose up -d --build  # app + PostgreSQL + Redis → http://localhost:3000
 
-# with automatic HTTPS on your domain (set DOMAIN and PUBLIC_URL in .env)
-docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+# public domain with automatic HTTPS, load-balanced over 3 app instances (set DOMAIN and PUBLIC_URL in .env)
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --scale mychatbot=3
+
+# single container with a JSON file instead of a database (demos)
+docker compose -f docker-compose.lite.yml up -d --build
 ```
 
-📘 **Full guide:** [docs/DEPLOY-DOCKER.md](docs/DEPLOY-DOCKER.md) covers VPS setup, HTTPS with Caddy or Nginx, backups and restore, updates, the GitHub Container Registry and troubleshooting.
+📘 **Full guide:** [docs/DEPLOY-DOCKER.md](docs/DEPLOY-DOCKER.md) covers setups, HTTPS, scaling, managed databases, backups and restore, moving from JSON to PostgreSQL, updates, settings and troubleshooting.
 
 ## Deploying to channels
 
@@ -104,8 +107,10 @@ docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 ```
 src/
   server.js              Express app, static console + widget, demo mock APIs
-  store.js               JSON document store (single swap point for Postgres/Mongo)
-  bus.js                 Event bus + SSE helper (swap for Redis pub/sub to scale out)
+  store.js               Document store: in-memory working set, write-through persistence, change tracking
+  persistence/           Backends: json.js (file, default) and postgres.js (JSONB documents, auto-migrations)
+  cluster.js             Redis: cross-instance events, change propagation, conversation locks, rate limits
+  bus.js                 In-process event bus + SSE helper (bridged across instances by cluster.js)
   seed.js                Demo project
   llm/index.js           Provider adapters, tool-calling normalisation, intent classifier
   engine/
@@ -181,12 +186,26 @@ curl -s -X POST $URL/api/simulations/run-all -H "authorization: Bearer $ADMIN_TO
 - `GET/POST /snapshots`, `POST /snapshots/:id/restore`, `GET /export`, `POST /import`
 - `GET /events` (SSE stream)
 
-## Production roadmap
+## Production architecture
 
-These were left out on purpose so the code stays small, and are the natural next steps:
+| Concern | How it is handled |
+|---|---|
+| **Storage** | `DATABASE_URL` set → **PostgreSQL** (JSONB documents, automatic schema migrations under an advisory lock). Not set → JSON file. Each instance keeps a working copy in memory and writes changes through in batches (~150 ms). A periodic full diff catches any untracked change. |
+| **Scaling** | `REDIS_URL` set → any number of identical instances. Redis carries realtime events between instances (webchat streams, live inbox) and tells instances when another one saved a row. Conversations are processed under a **per-conversation lock**, so concurrent messages are never lost. First-start seeding happens once. |
+| **Availability** | `/health` (liveness) and `/ready` (database and Redis) for orchestrators and load balancers. Graceful shutdown on `SIGTERM`: stop accepting, flush writes, close connections. |
+| **Security** | Rate limits (endpoints, login, xApp submit) shared across instances. CSP and `X-Frame-Options` on the console, `nosniff`, optional HSTS, and a trusted-proxy setup for real client IPs. Sandboxed xApps. RBAC, an audit log and revocable sessions. |
+| **Data lifecycle** | Optional conversation retention (`CONVERSATION_RETENTION_DAYS`) and expired-xApp cleanup, run on one instance. Backups with `pg_dump`, plus a JSON → PostgreSQL migration script. |
 
-- **Storage:** move `store.js` to PostgreSQL (with pgvector for embedding-based RAG) and `bus.js` to Redis, so you can run several instances.
-- **Security:** per-user accounts and roles (RBAC), multiple projects/tenants, encrypted secrets, rate limiting on `/ep/*`, and PII masking in transcripts.
-- **Lifecycle:** separate draft and published versions per endpoint, plus automated regression tests (simulated conversations).
-- **Channels:** Facebook Messenger, Microsoft Teams, Slack, email, and handover to Zendesk, Salesforce or Genesys.
-- **LLM:** streaming responses, token and cost analytics, LLM fallback chains, and embeddings-based retrieval.
+Tests:
+
+```bash
+npm test                                   # 55 end-to-end checks (JSON file, or PostgreSQL with TEST_DATABASE_URL)
+TEST_DATABASE_URL=postgres://… REDIS_URL=redis://… npm test            # same suite on PostgreSQL + Redis
+TEST_DATABASE_URL=postgres://… REDIS_URL=redis://… npm run test:cluster # 2 live instances sharing PostgreSQL + Redis
+```
+
+## Roadmap
+
+- **LLM:** streaming responses, token and cost analytics, fallback chains, and embedding-based retrieval (pgvector).
+- **Channels:** Slack, email, and handover to Zendesk, Salesforce or Genesys.
+- **Scale beyond memory:** query conversations straight from PostgreSQL for very large histories, and encrypt secrets at rest.

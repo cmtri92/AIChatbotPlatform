@@ -244,10 +244,10 @@ router.get('/conversations/:id', (req, res) => {
 });
 const conv = (req) => { const c = scoped(req, 'conversations', req.params.id); need(c, 'Conversation not found', 404); return c; };
 const agentName = (req) => req.body?.agentName || req.user.name || 'Agent';
-router.post('/conversations/:id/reply', wrap((req, res) => { const c = conv(req); need(req.body?.text, 'text required'); res.json(conversations.liveReply(c, String(req.body.text), agentName(req), req.user.id)); }));
-router.post('/conversations/:id/takeover', wrap((req, res) => { const c = conv(req); if (!c.handover) { c.handover = { requestedAt: store.now(), queue: 'default', reason: 'manual takeover' }; c.handoverCount = (c.handoverCount || 0) + 1; } c.handover.assignee = agentName(req); c.handover.assigneeId = req.user.id; c.handover.acceptedAt = store.now(); conversations.setStatus(c, 'human', `${c.handover.assignee} joined the conversation`); res.json(conversations.summary(c)); }));
-router.post('/conversations/:id/assign', wrap((req, res) => {
-  const c = conv(req); need(c.handover, 'Conversation is not in the inbox');
+router.post('/conversations/:id/reply', wrap(async (req, res) => conversations.withConversation(conv(req), (c) => { need(req.body?.text, 'text required'); res.json(conversations.liveReply(c, String(req.body.text), agentName(req), req.user.id)); })));
+router.post('/conversations/:id/takeover', wrap(async (req, res) => conversations.withConversation(conv(req), (c) => { if (!c.handover) { c.handover = { requestedAt: store.now(), queue: 'default', reason: 'manual takeover' }; c.handoverCount = (c.handoverCount || 0) + 1; } c.handover.assignee = agentName(req); c.handover.assigneeId = req.user.id; c.handover.acceptedAt = store.now(); conversations.setStatus(c, 'human', `${c.handover.assignee} joined the conversation`); res.json(conversations.summary(c)); })));
+router.post('/conversations/:id/assign', wrap(async (req, res) => conversations.withConversation(conv(req), (c) => {
+  need(c.handover, 'Conversation is not in the inbox');
   const uid = req.body?.userId || req.user.id;
   if (uid !== req.user.id) need(['admin', 'builder'].includes(req.user.role), 'Only admins/builders can assign to others');
   const u = uid === req.user.id ? req.user : store.get('users', uid); need(u, 'User not found');
@@ -255,12 +255,12 @@ router.post('/conversations/:id/assign', wrap((req, res) => {
   if (req.body?.queue) c.handover.queue = String(req.body.queue);
   conversations.addMessage(c, { role: 'system', text: `Assigned to ${c.handover.assignee}${req.body?.queue ? ` · queue ${req.body.queue}` : ''}` });
   conversations.setStatus(c, c.status); res.json(conversations.summary(c));
-}));
-router.post('/conversations/:id/note', wrap((req, res) => { const c = conv(req); need(req.body?.text, 'text required'); res.json(conversations.addNote(c, String(req.body.text), agentName(req))); }));
+})));
+router.post('/conversations/:id/note', wrap(async (req, res) => conversations.withConversation(conv(req), (c) => { need(req.body?.text, 'text required'); res.json(conversations.addNote(c, String(req.body.text), agentName(req))); })));
 router.post('/conversations/:id/copilot/suggest', wrap(async (req, res) => res.json(await copilot.suggest(conv(req)))));
 router.post('/conversations/:id/copilot/summary', wrap(async (req, res) => { const c = conv(req); const s = await copilot.summarize(c); if (c.handover) { c.handover.aiSummary = s; store.touch(c); } res.json({ summary: s }); }));
-router.post('/conversations/:id/release', wrap((req, res) => { const c = conv(req); conversations.setStatus(c, 'bot', 'Conversation returned to the virtual agent'); res.json(conversations.summary(c)); }));
-router.post('/conversations/:id/close', wrap((req, res) => { const c = conv(req); conversations.close(c, agentName(req)); res.json(conversations.summary(c)); }));
+router.post('/conversations/:id/release', wrap(async (req, res) => conversations.withConversation(conv(req), (c) => { conversations.setStatus(c, 'bot', 'Conversation returned to the virtual agent'); res.json(conversations.summary(c)); })));
+router.post('/conversations/:id/close', wrap(async (req, res) => conversations.withConversation(conv(req), (c) => { conversations.close(c, agentName(req)); res.json(conversations.summary(c)); })));
 router.delete('/conversations/:id', wrap((req, res) => { conv(req); res.json({ ok: store.remove('conversations', req.params.id) }); }));
 
 // ---- playground ----
