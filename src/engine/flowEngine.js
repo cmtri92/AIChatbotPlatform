@@ -20,6 +20,7 @@ const { render, renderDeep, parseValue, evalCondition } = require('../util/templ
 const { httpRequest } = require('../util/http');
 const { runAgent } = require('./agentRunner');
 const { buildScope } = require('./scope');
+const { R } = require('./resolver');
 
 const NODE_TYPES = ['say', 'question', 'condition', 'lookup', 'setContext', 'updateProfile', 'code', 'http', 'llmPrompt', 'llmRouter', 'searchExtract', 'aiAgent', 'goal', 'sleep', 'goTo', 'executeFlow', 'handover', 'end'];
 const QUESTION_TYPES = ['text', 'yesNo', 'number', 'date', 'time', 'email', 'phone', 'url', 'slot', 'intent', 'regex', 'llm'];
@@ -51,7 +52,7 @@ async function validateAnswer(c, input, conversation) {
     case 'regex': try { const m = new RegExp(c.pattern || '.*', 'i').exec(t); return m ? m[0] : null; } catch { return t || null; }
     case 'llm': {
       if (!t) return null;
-      const agent = c.agentId ? store.get('agents', c.agentId) : null;
+      const agent = c.agentId ? R().get('agents', c.agentId) : null;
       const r = await llm.chat(agent?.llm || {}, {
         temperature: 0, maxTokens: 150,
         messages: [
@@ -81,7 +82,7 @@ async function runCode(code, sandbox, timeoutMs = 1000) {
 async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
   const state = (conversation.state ||= {});
   state.stack ||= [];
-  const getFlow = (id) => (id ? store.get('flows', id) : null);
+  const getFlow = (id) => (id ? R().get('flows', id) : null);
   let flow = getFlow(state.flowId) || getFlow(rootFlowId);
   if (!flow) throw new Error('Flow not found');
   state.flowId = flow.id;
@@ -115,7 +116,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
   const done = () => ({ outputs, control, trace });
 
   const enterAgent = async (node, text) => {
-    const agent = store.get('agents', node.config?.agentId);
+    const agent = R().get('agents', node.config?.agentId);
     if (!agent) { emit('(Configuration error: AI Agent not found.)'); return 'exit'; }
     const r = await runAgent({ agent, conversation, userText: text, inFlow: true });
     r.outputs.forEach((o) => emit(o));
@@ -131,6 +132,8 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
     const node = find(state.waitingNodeId);
     const c = node.config || {};
     state.waitingNodeId = null;
+    // answers to questions are not intent attempts (Insights), unless the question collects free requests
+    if (!(node.type === 'question' && c.intentAttempt)) conversation.lastInput.answered = node.type;
     if (node.type === 'question') {
       const val = await validateAnswer(c, input, conversation);
       if (val === null || val === undefined) {
@@ -172,7 +175,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
     const node = find(nodeId);
     if (!node) { trace.push({ type: 'error', error: `Node ${nodeId} not found in ${flow.name}` }); break; }
     const c = node.config || {};
-    trace.push({ type: 'node', flow: flow.name, nodeId: node.id, nodeType: node.type });
+    trace.push({ type: 'node', flowId: flow.id, flow: flow.name, nodeId: node.id, nodeType: node.type });
 
     switch (node.type) {
       case 'say': emit(c.text, sayData(c)); nodeId = node.next; break;
@@ -239,7 +242,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
 
       case 'llmPrompt': {
         try {
-          const agent = c.agentId ? store.get('agents', c.agentId) : null;
+          const agent = c.agentId ? R().get('agents', c.agentId) : null;
           const s = scope();
           const r = await llm.chat(agent?.llm || {}, { temperature: c.temperature != null && c.temperature !== '' ? Number(c.temperature) : undefined, maxTokens: Number(c.maxTokens) || 512, messages: [{ role: 'system', content: render(c.system || 'You are a helpful assistant for a customer service chat.', s) }, { role: 'user', content: render(c.prompt || '{{input.text}}', s) }] });
           let out = (r.content || '').trim();
@@ -261,7 +264,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
         const mode = c.mode || 'extractOutput';
         if (mode !== 'search') {
           let answer;
-          const agent = c.agentId ? store.get('agents', c.agentId) : null;
+          const agent = c.agentId ? R().get('agents', c.agentId) : null;
           if (llm.resolve(agent?.llm).provider === 'mock') answer = knowledge.bestSentences(results[0].text, query, 2);
           else {
             const r = await llm.chat(agent?.llm || {}, { temperature: 0.2, maxTokens: 400, messages: [
@@ -280,7 +283,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
       }
 
       case 'llmRouter': {
-        const agentLlm = c.agentId ? store.get('agents', c.agentId)?.llm : null;
+        const agentLlm = c.agentId ? R().get('agents', c.agentId)?.llm : null;
         let label = null;
         try { label = await llm.classify(c.llm || agentLlm || {}, input.text || '', c.routes || []); } catch (e) { trace.push({ type: 'error', error: e.message }); }
         const route = (c.routes || []).find((r) => r.label === label);

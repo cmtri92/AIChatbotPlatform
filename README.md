@@ -16,6 +16,11 @@ A self-hosted platform, similar in spirit to Cognigy, for **building, deploying 
 | **Knowledge AI** | Knowledge stores. Ingest text, files or web URLs. Paragraph-aware chunking and BM25 retrieval (RAG), with a retrieval test bench. |
 | **Endpoints (channels)** | **Webchat**: embeddable widget with realtime updates, quick replies, buttons, galleries, lists, images, a date picker, knowledge sources and session persistence. Also **REST**, **generic webhook** (sync or async callback), **Telegram** and **WhatsApp Cloud API**. Rich messages fall back to text on text-only channels. |
 | **Live Inbox** | Human handover, realtime agent inbox, accept, reply, return to bot, close. Agent replies are delivered back on the original channel. |
+| **Projects** | Several bots or brands in one installation, each with its own agents, flows, NLU, knowledge, endpoints, conversations, profiles, analytics and tests. Create a project empty or from the demo, and copy between projects with export/import (ids are remapped). |
+| **Users & roles** | Email/password login (scrypt hashes, signed session tokens). Four roles: **admin** (everything), **builder** (build and deploy), **agent** (live inbox), **viewer** (read-only). Changing a role or password signs that user out everywhere. Full **audit log** of who changed what. |
+| **Releases (draft vs live)** | **Publish** freezes the current draft into a snapshot and deploys it to endpoints. Customers keep getting that version while you keep editing. Each endpoint shows whether it runs the *live draft* or a release, and you can roll back by deploying an older snapshot. |
+| **Simulator** | Regression tests. **Scripted** tests check every step (reply contains, intent, rich media, status, regex). **LLM persona** tests have an AI customer with a mission and an AI judge. You can turn any real conversation into a test with one click, run all tests at once, see run history, and wire it into CI (`POST /api/simulations/run-all`). |
+| **Insights** | Goal completion, NLU recognition rate and containment. **Flow path analytics** show how many conversations reached each node and where customers dropped off, either as a table or as badges on the flow chart. The **intent trainer** lists messages the NLU didn't understand; assign each to an intent in one click or ignore it. |
 | **Manage** | Dashboard (conversations, containment rate, handovers, channels, top intents, **goals reached**, profiles). Transcripts with the detected intent and slots per message, plus context and execution trace. Snapshots (version and roll back), project export/import, and a playground with live NLU and trace. |
 
 ## Quick start
@@ -23,10 +28,10 @@ A self-hosted platform, similar in spirit to Cognigy, for **building, deploying 
 ```bash
 npm install
 npm start            # http://localhost:3000  (console token: admin)
-npm test             # 30 end-to-end checks with the mock LLM
+npm test             # 43 end-to-end checks with the mock LLM
 ```
 
-- **Console:** http://localhost:3000. Sign in with `ADMIN_TOKEN` (default `admin`).
+- **Console:** http://localhost:3000. Sign in as `admin@mychatbot.local`. The password comes from `ADMIN_PASSWORD`, then `ADMIN_TOKEN`, and defaults to `admin`; change it from the user menu (bottom left).
 - **Webchat demo site:** http://localhost:3000/webchat/demo.html
 
 On first start, a demo project is seeded: **AutoCare Service Center**. It includes:
@@ -143,7 +148,12 @@ The design is modelled on Cognigy.AI. Every text field supports `{{templates}}`.
 
 ## Management API
 
-All routes are under `/api` and need `Authorization: Bearer $ADMIN_TOKEN`. Use them for CI/CD.
+All routes are under `/api`. Authenticate with `Authorization: Bearer <token>`. The token is either a session token from `POST /api/auth/login {email, password}`, or `ADMIN_TOKEN` as an admin API key for CI/CD. Choose the project with the `x-project-id` header; without it, the first project is used.
+
+```bash
+# CI: run the whole regression suite against the current project
+curl -s -X POST $URL/api/simulations/run-all -H "authorization: Bearer $ADMIN_TOKEN" -H "x-project-id: $PROJECT" | jq '.failed + .errors'
+```
 
 `agents`, `flows`, `endpoints` and `knowledgeStores` support standard CRUD (`GET/POST /x`, `GET/PUT/DELETE /x/:id`). Other routes:
 
@@ -151,7 +161,10 @@ All routes are under `/api` and need `Authorization: Bearer $ADMIN_TOKEN`. Use t
 - `lexicons` CRUD, `POST /flows/:id/nlu` `{text}` (test intents and slots), and `GET/PUT/DELETE /profiles/:id`
 - `GET /conversations?status=&channel=&q=`, plus `POST /conversations/:id/{reply|takeover|release|close}`
 - `POST /playground` `{target:{type,id}, sessionId, text}`
-- `GET /analytics?days=14`
+- `GET /analytics?days=14`, `GET /insights/flows/:id` (path analytics), `GET /insights/unrecognized`, and `POST /flows/:id/intents/:name/examples` (intent trainer)
+- `POST /publish {name, endpointIds[]}`, plus `snapshotId` on endpoints (deploy a release, or `""` for the live draft)
+- `simulations` CRUD, `POST /simulations/:id/run`, `POST /simulations/run-all`, `POST /simulations/from-conversation`, `GET /simulations/:id/runs`
+- `projects` CRUD (admin), `users` CRUD (admin), `GET /audit` (admin), `GET /auth/me`, `POST /auth/password`
 - `GET/POST /snapshots`, `POST /snapshots/:id/restore`, `GET /export`, `POST /import`
 - `GET /events` (SSE stream)
 

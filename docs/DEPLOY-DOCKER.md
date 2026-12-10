@@ -35,7 +35,8 @@ cp .env.example .env
 Edit `.env`. At minimum, set:
 
 ```ini
-ADMIN_TOKEN=a-long-random-password      # console login; compose refuses to start without it
+ADMIN_TOKEN=a-long-random-password      # admin API key; compose refuses to start without it
+ADMIN_PASSWORD=another-strong-password  # first admin login (admin@mychatbot.local)
 PUBLIC_URL=http://localhost:3000        # your public URL, e.g. https://chat.example.com
 DEFAULT_LLM_PROVIDER=mock               # or openai / anthropic / azureOpenAI / openaiCompatible
 OPENAI_API_KEY=                         # if using OpenAI
@@ -56,7 +57,7 @@ docker compose logs -f         # Ctrl+C to stop following
 
 Open:
 
-- Console: `http://<server-ip>:3000` (sign in with your `ADMIN_TOKEN`)
+- Console: `http://<server-ip>:3000`. Sign in as `ADMIN_EMAIL` (default `admin@mychatbot.local`) with `ADMIN_PASSWORD`, which falls back to `ADMIN_TOKEN`.
 - Webchat demo: `http://<server-ip>:3000/webchat/demo.html`
 - Health: `http://<server-ip>:3000/health`
 

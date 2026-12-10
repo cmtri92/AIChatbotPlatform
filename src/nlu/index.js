@@ -4,6 +4,7 @@
 //     (DATE, TIME, NUMBER, EMAIL, URL, PHONE)
 const store = require('../store');
 const llm = require('../llm');
+const { R } = require('../engine/resolver');
 
 // ---------- tokenization ----------
 const STOP = new Set('a an the and or of to in on at for is are be i me my you your we our it this that can could would please do does just'.split(' '));
@@ -34,11 +35,13 @@ function intentTokens(text, lexiconIds) {
   const all = tokens(text);
   const drop = slotWords(text, lexiconIds);
   const kept = all.filter((t) => !drop.has(t));
-  return kept.length ? kept : all;
+  const out = kept.length ? kept : all;
+  out.stripped = kept.length > 0 && kept.length < all.length; // slot words were removed
+  return out;
 }
 const exampleCache = new Map();
 function exampleTokens(ex, lexiconIds) {
-  const key = `${(lexiconIds || []).join(',')}|${ex}`;
+  const key = `${R().snapshotId || 'live'}|${(lexiconIds || []).join(',')}|${ex}`;
   if (!exampleCache.has(key)) { if (exampleCache.size > 5000) exampleCache.clear(); exampleCache.set(key, intentTokens(ex, lexiconIds)); }
   return exampleCache.get(key);
 }
@@ -51,15 +54,21 @@ function lexicalIntent(text, intents, lexiconIds) {
     const bag = [];
     for (const ex of it.examples || []) {
       const et = exampleTokens(ex, lexiconIds); bag.push(...new Set(et));
-      const s = ex.trim().toLowerCase() === norm ? 1 : cosine(t, et);
+      let s = ex.trim().toLowerCase() === norm ? 1 : cosine(t, et);
+      // one shared word between two multi-word sentences is weak evidence
+      if (s < 1 && t.length >= 2 && et.length >= 2 && new Set(t.filter((x) => et.includes(x))).size < 2) s *= 0.6;
       if (s > best.score) best = { intent: it.name, score: s };
     }
     // the intent as a whole (union of its examples) catches paraphrases
-    const s2 = 0.9 * cosine(t, [...new Set(bag)]);
-    if (s2 > best.score) best = { intent: it.name, score: s2 };
+    // the intent as a whole counts only when at least 2 words overlap (one shared word is too weak)
+    const bagSet = new Set(bag);
+    if (new Set(t.filter((x) => bagSet.has(x))).size >= 2) {
+      const s2 = 0.9 * cosine(t, [...bagSet]);
+      if (s2 > best.score) best = { intent: it.name, score: s2 };
+    }
   }
   // a single meaningful word is weak evidence unless it exactly matches an example
-  if (t.length < 2 && best.score < 1) best.score = Math.min(best.score, 0.3);
+  if (t.length < 2 && !t.stripped && best.score < 1) best.score = Math.min(best.score, 0.3);
   return best;
 }
 
@@ -69,7 +78,7 @@ async function matchIntent(text, flow) {
   const threshold = flow.nlu?.threshold ?? 0.4;
   if (flow.nlu?.mode === 'llm') {
     try {
-      const agent = flow.nlu.agentId ? store.get('agents', flow.nlu.agentId) : null;
+      const agent = flow.nlu.agentId ? R().get('agents', flow.nlu.agentId) : null;
       const label = await llm.classify(agent?.llm || {}, text, intents.map((i) => ({ label: i.name, examples: i.examples.slice(0, 5).join('; ') })));
       if (label) return { intent: label, score: 1 };
     } catch (e) { /* fall back to lexical */ }
@@ -121,7 +130,8 @@ function parseDates(text, now = new Date()) {
   if (target >= 0) {
     let diff = (target - now.getDay() + 7) % 7; if (diff === 0) diff = 7;
     if (/\bnext\s+[a-z]+day\b/.test(t)) diff += 7; // "next friday" = friday of next week
-    push(addDays(now, diff), wd >= 0 ? WEEKDAYS[wd] : viWd);
+    const nextWd = wd >= 0 && new RegExp(`\\bnext\\s+${WEEKDAYS[wd]}\\b`).test(t);
+    push(addDays(now, diff), wd >= 0 ? (nextWd ? `next ${WEEKDAYS[wd]}` : WEEKDAYS[wd]) : viWd);
   }
   const seen = new Set();
   return out.filter((d) => (seen.has(d.start) ? false : seen.add(d.start)));
@@ -160,7 +170,7 @@ const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function lexiconSlots(text, lexiconIds, matched) {
   const s = {};
   const t = ` ${text.toLowerCase()} `;
-  for (const lex of store.list('lexicons', (l) => (lexiconIds || []).includes(l.id))) {
+  for (const lex of R().list('lexicons', (l) => (lexiconIds || []).includes(l.id))) {
     for (const e of lex.entries || []) {
       if (!e.keyphrase || !e.slot) continue;
       const phrases = [e.keyphrase, ...(e.synonyms || [])].filter(Boolean).sort((a, b) => b.length - a.length);

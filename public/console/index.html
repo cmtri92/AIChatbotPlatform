@@ -11,13 +11,16 @@
   <form class="login-card" id="loginForm">
     <div class="brand big">◆ MyChatBot</div>
     <p class="muted">Agentic conversational AI platform</p>
-    <label>Admin token<input type="password" id="tokenInput" placeholder="ADMIN_TOKEN (default: admin)" autocomplete="current-password" required></label>
+    <label>Email<input type="email" id="emailInput" placeholder="admin@mychatbot.local" autocomplete="username" required></label>
+    <label>Password<input type="password" id="passwordInput" autocomplete="current-password" required></label>
+    <p class="muted small">First start: <code>admin@mychatbot.local</code> with password from <code>ADMIN_PASSWORD</code> / <code>ADMIN_TOKEN</code> (default <code>admin</code>).</p>
     <button class="btn primary" type="submit">Sign in</button>
   </form>
 </div>
 <div id="app" class="layout hidden">
   <aside class="sidebar">
     <div class="brand">◆ MyChatBot</div>
+    <select id="projSel" class="proj-sel" title="Project"></select>
     <nav id="nav">
       <a href="#/dashboard" data-v="dashboard">📊 Dashboard</a>
       <div class="nav-h">Build</div>
@@ -25,14 +28,20 @@
       <a href="#/flows" data-v="flows">🔀 Flows</a>
       <a href="#/lexicons" data-v="lexicons">🏷 Lexicons</a>
       <a href="#/knowledge" data-v="knowledge">📚 Knowledge</a>
+      <a href="#/simulator" data-v="simulator">🧪 Simulator</a>
       <div class="nav-h">Deploy</div>
       <a href="#/endpoints" data-v="endpoints">🔌 Endpoints</a>
+      <a href="#/snapshots" data-v="snapshots">🗂 Snapshots & Releases</a>
       <div class="nav-h">Manage</div>
       <a href="#/inbox" data-v="inbox">🎧 Live Inbox <span id="inboxBadge" class="badge hidden">0</span></a>
       <a href="#/conversations" data-v="conversations">💬 Conversations</a>
       <a href="#/profiles" data-v="profiles">👤 Contact Profiles</a>
-      <a href="#/snapshots" data-v="snapshots">🗂 Snapshots</a>
+      <a href="#/insights" data-v="insights">📈 Insights</a>
+      <div class="nav-h" data-role="admin">Admin</div>
+      <a href="#/users" data-v="users" data-role="admin">👥 Users & Audit</a>
+      <a href="#/projects" data-v="projects" data-role="admin">🗃 Projects</a>
     </nav>
+    <div id="userBox" class="user-box" title="Change password"></div>
     <div class="sidebar-foot"><button class="btn ghost sm" id="pgOpen">▶ Playground</button><button class="btn ghost sm" id="logout">Sign out</button></div>
   </aside>
   <main id="view" class="view"></main>

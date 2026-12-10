@@ -4,6 +4,7 @@ const store = require('../store');
 const { bus } = require('../bus');
 const { runFlowTurn } = require('./flowEngine');
 const profiles = require('./profiles');
+const { R, runWith } = require('./resolver');
 const { runAgent } = require('./agentRunner');
 
 const MAX_MESSAGES = 1000;
@@ -13,14 +14,14 @@ function findOrCreate({ endpoint, channel, externalId, userId, profile }) {
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
   if (!conv) {
     conv = store.insert('conversations', {
-      endpointId: endpoint.id, channel: channel || endpoint.channel, externalId, userId: userId || externalId,
+      projectId: endpoint.projectId, endpointId: endpoint.id, channel: channel || endpoint.channel, externalId, userId: userId || externalId,
       profile: profile || {}, target: endpoint.target, status: 'bot', context: {}, state: {}, agentMemory: {},
       messages: [], trace: [], handover: null, rating: null,
     }, 'conv');
     bus.emit('conversation', { type: 'created', conversation: summary(conv) });
   }
   if (!conv.profileId || !store.get('profiles', conv.profileId)) {
-    const p = profiles.getOrCreate({ userId: conv.userId, channel: conv.channel, defaults: profile });
+    const p = profiles.getOrCreate({ projectId: conv.projectId, userId: conv.userId, channel: conv.channel, defaults: profile });
     if (p) { conv.profileId = p.id; p.conversations = (p.conversations || 0) + 1; store.touch(p); }
   }
   return conv;
@@ -31,14 +32,14 @@ function addMessage(conv, msg) {
   conv.messages.push(m);
   if (conv.messages.length > MAX_MESSAGES) conv.messages.splice(0, conv.messages.length - MAX_MESSAGES);
   store.touch(conv);
-  bus.emit('message', { conversationId: conv.id, endpointId: conv.endpointId, channel: conv.channel, message: m });
+  bus.emit('message', { conversationId: conv.id, projectId: conv.projectId, endpointId: conv.endpointId, channel: conv.channel, message: m });
   return m;
 }
 
 function summary(c) {
   const last = c.messages[c.messages.length - 1];
   return {
-    id: c.id, endpointId: c.endpointId, channel: c.channel, userId: c.userId, status: c.status,
+    id: c.id, projectId: c.projectId, endpointId: c.endpointId, snapshotId: c.snapshotId, channel: c.channel, userId: c.userId, status: c.status,
     target: c.target, handover: c.handover, messageCount: c.messages.length, goals: (c.goals || []).map((g) => g.name), profileId: c.profileId,
     lastMessage: last ? { role: last.role, text: last.text, ts: last.ts } : null, createdAt: c.createdAt, updatedAt: c.updatedAt,
   };
@@ -59,7 +60,7 @@ async function runBot(conv, input) {
     return { outputs: r.outputs, control: r.control, trace: r.trace };
   }
   if (target.type === 'agent') {
-    const agent = store.get('agents', target.id);
+    const agent = R().get('agents', target.id);
     if (!agent) throw new Error('AI Agent not found');
     const r = await runAgent({ agent, conversation: conv, userText: input.text });
     return { outputs: r.outputs.map((text) => ({ text })), control: r.control, trace: r.trace };
@@ -85,8 +86,10 @@ async function handleInbound({ endpoint, externalId, userId, text, data, profile
 
   const outputs = [];
   try {
-    const r = await runBot(conv, { text: String(text || ''), data });
-    if (conv.lastInput) userMsg.nlu = { intent: conv.lastInput.intent, score: conv.lastInput.intentScore, slots: Object.keys(conv.lastInput.slots || {}) };
+    // endpoints bound to a snapshot run that frozen version (published), otherwise the live draft
+    conv.snapshotId = endpoint.snapshotId || null;
+    const r = await runWith(endpoint.snapshotId, () => runBot(conv, { text: String(text || ''), data }));
+    if (conv.lastInput) userMsg.nlu = { intent: conv.lastInput.intent, score: conv.lastInput.intentScore, slots: Object.keys(conv.lastInput.slots || {}), ...(conv.lastInput.answered ? { answered: conv.lastInput.answered } : {}) };
     conv.lastInput = null;
     for (const o of r.outputs) { addMessage(conv, { role: 'bot', text: o.text, data: o.data }); outputs.push(o); }
     if (r.trace?.length) { conv.trace.push({ ts: store.now(), steps: r.trace }); if (conv.trace.length > 100) conv.trace.splice(0, conv.trace.length - 100); }

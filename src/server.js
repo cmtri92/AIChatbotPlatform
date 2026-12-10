@@ -46,11 +46,12 @@ app.use('/webchat', express.static(path.join(__dirname, '..', 'public', 'webchat
 app.use('/', express.static(path.join(__dirname, '..', 'public', 'console')));
 
 seedIfEmpty();
+require('./auth').ensureAdmin();
 
 if (require.main === module) {
   app.listen(PORT, () => {
     console.log(`MyChatBot running on http://localhost:${PORT}`);
-    console.log(`  Console:  http://localhost:${PORT}/  (token: ${process.env.ADMIN_TOKEN ? '[ADMIN_TOKEN]' : 'admin — set ADMIN_TOKEN in production!'})`);
+    console.log(`  Console:  http://localhost:${PORT}/  (login: ${process.env.ADMIN_EMAIL || 'admin@mychatbot.local'} / ${process.env.ADMIN_PASSWORD || process.env.ADMIN_TOKEN ? '[ADMIN_PASSWORD]' : 'admin — change it!'})`);
     console.log(`  Webchat demo: http://localhost:${PORT}/webchat/demo.html`);
     console.log(`  Default LLM provider: ${process.env.DEFAULT_LLM_PROVIDER || 'mock'}`);
   });

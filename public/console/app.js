@@ -2,7 +2,10 @@
 (function () {
   'use strict';
   let TOKEN = localStorage.getItem('mcb_token') || '';
+  let PROJECT = localStorage.getItem('mcb_project') || '';
   let META = null;
+  let ME = null;
+  let PROJECTS = [];
   let events = null;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -14,7 +17,9 @@
   function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); clearTimeout(t._t); t._t = setTimeout(() => t.classList.add('hidden'), 3000); }
 
   async function api(method, path, body) {
-    const r = await fetch('/api' + path, { method, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + TOKEN }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + TOKEN };
+    if (PROJECT) headers['x-project-id'] = PROJECT;
+    const r = await fetch('/api' + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
     if (r.status === 401) { logout(); throw new Error('Session expired'); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
@@ -25,24 +30,54 @@
   // ---------------- auth ----------------
   function logout() { TOKEN = ''; localStorage.removeItem('mcb_token'); events?.close(); events = null; $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
   $('#loginForm').onsubmit = safe(async (e) => {
-    e.preventDefault(); TOKEN = $('#tokenInput').value.trim();
-    const r = await fetch('/api/meta', { headers: { authorization: 'Bearer ' + TOKEN } });
-    if (!r.ok) { toast('Invalid token', true); return; }
-    localStorage.setItem('mcb_token', TOKEN); boot();
+    e.preventDefault();
+    const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: $('#emailInput').value.trim(), password: $('#passwordInput').value }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || 'Login failed', true); return; }
+    TOKEN = j.token; localStorage.setItem('mcb_token', TOKEN); $('#passwordInput').value = ''; boot();
   });
   $('#logout').onclick = logout;
+  const isRole = (...roles) => ME && roles.includes(ME.role);
 
   async function boot() {
+    try { PROJECTS = await api('GET', '/projects'); } catch { return logout(); }
+    if (!PROJECTS.some((p) => p.id === PROJECT)) { PROJECT = PROJECTS[0]?.id || ''; localStorage.setItem('mcb_project', PROJECT); }
     try { META = await api('GET', '/meta'); } catch { return logout(); }
+    ME = META.user;
     $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
-    connectEvents(); refreshBadge(); route();
+    renderShell(); connectEvents(); refreshBadge(); route();
   }
+  function renderShell() {
+    $('#projSel').innerHTML = PROJECTS.map((p) => `<option value="${esc(p.id)}" ${p.id === PROJECT ? 'selected' : ''}>${esc(p.name)}</option>`).join('') + (isRole('admin') ? '<option value="__new">＋ New project…</option><option value="__manage">⚙ Manage projects…</option>' : '');
+    $('#userBox').innerHTML = `<b>${esc(ME.name || ME.email)}</b><span class="role ${esc(ME.role)}">${esc(ME.role)}</span>`;
+    $$('[data-role]').forEach((el) => el.classList.toggle('hidden', !el.dataset.role.split(',').includes(ME.role)));
+  }
+  $('#projSel').onchange = safe(async (e) => {
+    const v = e.target.value;
+    if (v === '__new') {
+      e.target.value = PROJECT;
+      const name = prompt('Project name'); if (!name) return;
+      const demo = confirm('Start from the AutoCare demo? (Cancel = empty project)');
+      const p = await api('POST', '/projects', { name, template: demo ? 'demo' : 'empty' });
+      PROJECT = p.id;
+    } else if (v === '__manage') { e.target.value = PROJECT; go('/projects'); return; }
+    else PROJECT = v;
+    localStorage.setItem('mcb_project', PROJECT);
+    await boot(); go('/dashboard');
+  });
+  $('#userBox').onclick = safe(async () => {
+    if (ME.api) return toast('Signed in with the API token');
+    const cur = prompt('Change password — current password:'); if (!cur) return;
+    const nu = prompt('New password (min 8 characters):'); if (!nu) return;
+    await api('POST', '/auth/password', { currentPassword: cur, newPassword: nu });
+    toast('Password changed — please sign in again'); logout();
+  });
 
   // ---------------- realtime ----------------
   const listeners = new Set();
   function connectEvents() {
     events?.close();
-    events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+    events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN) + '&project=' + encodeURIComponent(PROJECT));
     const fire = (type) => (e) => { const d = JSON.parse(e.data); listeners.forEach((f) => f(type, d)); if (type === 'conversation') refreshBadge(); };
     events.addEventListener('conversation', fire('conversation'));
     events.addEventListener('message', fire('message'));
@@ -197,7 +232,8 @@
       F('pattern', 'Regex pattern', 'text', { when: (c) => c.type === 'regex' }),
       F('entity', 'What to extract (LLM)', 'text', { when: (c) => c.type === 'llm' }), F('agentId', 'Use LLM of agent', 'agent', { when: (c) => c.type === 'llm' }),
       F('saveTo', 'Store answer in context.'), F('profileField', 'Also store in contact profile.'), F('reprompt', 'Re-prompt on invalid answer'),
-      F('maxAttempts', 'Escalate after N invalid answers (0 = never)', 'number'), F('quickReplies', 'Quick replies (comma separated)', 'csv'), RICH],
+      F('maxAttempts', 'Escalate after N invalid answers (0 = never)', 'number'), F('quickReplies', 'Quick replies (comma separated)', 'csv'),
+      F('intentAttempt', 'Answers are free requests (count in NLU analytics & Intent trainer)', 'bool'), RICH],
     end: [F('text', 'Closing text', 'textarea'), F('quickReplies', 'Quick replies (comma separated)', 'csv'), F('stayInFlow', 'Stay in this flow for the next message (default: return to main flow)', 'bool')],
     sleep: [F('ms', 'Delay (ms, max 5000)', 'number')],
     condition: [F('left', 'Left (e.g. {{input.intent}}, {{context.x}})'), F('op', 'Operator', 'select', { options: ['==', '!=', '>', '<', '>=', '<=', 'contains', 'exists', 'empty', 'matches'] }), F('right', 'Right')],
@@ -234,6 +270,10 @@
     let nodes = flow.nodes || [];
     flow.intents ||= []; flow.lexiconIds ||= []; flow.nlu ||= { mode: 'lexical', threshold: 0.4 };
     let selected = null, dirty = false, tab = 'chart', zoom = Number(localStorage.getItem('mcb_zoom') || 1);
+    let overlay = sessionStorage.getItem('mcb_overlay') === '1', insight = null;
+    sessionStorage.removeItem('mcb_overlay');
+    const loadInsight = async () => { insight = await api('GET', `/insights/flows/${id}`).catch(() => null); };
+    if (overlay) await loadInsight();
     view().innerHTML = `
       <div class="page-hd"><a href="#/flows">← Flows</a><h1 id="fTitle">${esc(flow.name)}</h1>
         <div class="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="nlu">NLU</button><button data-tab="settings">Settings</button></div>
@@ -257,7 +297,8 @@
     // ---------- Chart ----------
     function renderChart() {
       $('#tabBody').innerHTML = `<div class="flow-ed"><div class="canvas-wrap" id="canvas"></div><aside class="node-panel" id="panel"></aside></div>
-        <div class="zoom"><button class="btn sm" data-z="-">−</button><button class="btn sm" data-z="0">${Math.round(zoom * 100)}%</button><button class="btn sm" data-z="+">+</button></div>`;
+        <div class="zoom"><button class="btn sm ${overlay ? 'primary' : ''}" id="ovl" title="Show traffic and drop-offs from Insights">📈 Insights</button><button class="btn sm" data-z="-">−</button><button class="btn sm" data-z="0">${Math.round(zoom * 100)}%</button><button class="btn sm" data-z="+">+</button></div>`;
+      $('#ovl').onclick = safe(async () => { overlay = !overlay; if (overlay) await loadInsight(); renderChart(); });
       $$('[data-z]').forEach((b) => (b.onclick = () => { zoom = b.dataset.z === '+' ? Math.min(1.6, zoom + 0.1) : b.dataset.z === '-' ? Math.max(0.4, zoom - 0.1) : 1; localStorage.setItem('mcb_zoom', zoom); renderChart(); }));
       drawGraph(); renderPanel();
     }
@@ -296,7 +337,8 @@
           <text x="${p.x + 17}" y="${p.y + H / 2 + 5}" text-anchor="middle" fill="#fff" font-size="14">${esc(m.icon)}</text>
           <text x="${p.x + 42}" y="${p.y + 18}" fill="${m.color}" font-weight="700" font-size="10">${esc(m.title.toUpperCase())}${n.id === start ? '  ★ START' : ''}</text>
           <text x="${p.x + 42}" y="${p.y + 33}" fill="#0f172a" font-size="12" font-weight="600">${esc((n.label || n.id).slice(0, 22))}</text>
-          <text x="${p.x + 42}" y="${p.y + 47}" fill="#64748b" font-size="10">${esc(preview(n))}</text></g>
+          <text x="${p.x + 42}" y="${p.y + 47}" fill="#64748b" font-size="10">${esc(preview(n))}</text>
+          ${overlay && insight?.nodes[n.id] ? `<g class="ovl"><rect class="b-visit" x="${p.x + W - 46}" y="${p.y - 9}" width="44" height="17" rx="8"/><text x="${p.x + W - 24}" y="${p.y + 3}" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">👤 ${insight.nodes[n.id].visits}</text>${insight.nodes[n.id].dropOffs ? `<rect class="b-drop" x="${p.x + W - 96}" y="${p.y - 9}" width="46" height="17" rx="8"/><text x="${p.x + W - 73}" y="${p.y + 3}" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">↘ ${insight.nodes[n.id].dropOffs}</text>` : ''}</g>` : ''}</g>
           <g class="plus" data-plus="${esc(n.id)}"><circle cx="${p.x + W / 2}" cy="${p.y + H + 12}" r="9"/><text x="${p.x + W / 2}" y="${p.y + H + 16}" text-anchor="middle">+</text></g>`;
       }
       if (!nodes.length) svg += `<g class="plus" data-plus=""><circle cx="${width / 2}" cy="40" r="14"/><text x="${width / 2}" y="45" text-anchor="middle">+</text></g>`;
@@ -563,13 +605,14 @@
     whatsapp: [['whatsappToken', 'WhatsApp Cloud API access token'], ['whatsappPhoneNumberId', 'Phone number ID'], ['verifyToken', 'Webhook verify token']],
   };
   VIEWS.endpoints = async (id) => {
-    const [eps, flows, agents] = await Promise.all([api('GET', '/endpoints'), api('GET', '/flows'), api('GET', '/agents')]);
+    const [eps, flows, agents, snaps] = await Promise.all([api('GET', '/endpoints'), api('GET', '/flows'), api('GET', '/agents'), api('GET', '/snapshots')]);
+    const ver = (e) => { const sn = snaps.find((x) => x.id === e.snapshotId); return sn ? `<span class="pill rel">📦 ${esc(sn.name)}</span>` : '<span class="pill draft">✏️ Live draft</span>'; };
     const tName = (t) => t ? (t.type === 'flow' ? '🔀 ' + (flows.find((f) => f.id === t.id)?.name || '?') : '🤖 ' + (agents.find((a) => a.id === t.id)?.name || '?')) : '—';
     const cur = eps.find((e) => e.id === id);
     const targets = (sel) => [...flows.map((f) => ['flow', f]), ...agents.map((a) => ['agent', a])].map(([t, x]) => `<option value="${t}:${esc(x.id)}" ${sel && sel.type === t && sel.id === x.id ? 'selected' : ''}>${t === 'flow' ? 'Flow' : 'AI Agent'}: ${esc(x.name)}</option>`).join('');
-    view().innerHTML = `<div class="page-hd"><h1>Endpoints</h1><span class="muted">Deploy flows and AI Agents to channels</span><span class="sp"></span><button class="btn primary" id="newEp">+ New endpoint</button></div>
-      <div class="card"><table><tr><th>Name</th><th>Channel</th><th>Target</th><th>Status</th><th></th></tr>
-      ${eps.map((e) => `<tr class="click" data-id="${esc(e.id)}"><td><b>${esc(e.name)}</b><div class="muted small">${esc(e.id)}</div></td><td><span class="pill">${esc(e.channel)}</span></td><td>${esc(tName(e.target))}</td><td>${e.enabled === false ? '<span class="pill closed">disabled</span>' : '<span class="pill bot">live</span>'}</td><td>›</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No endpoints</td></tr>'}</table></div>
+    view().innerHTML = `<div class="page-hd"><h1>Endpoints</h1><span class="muted">Deploy flows and AI Agents to channels</span><span class="sp"></span><button class="btn" id="pubEp">🚀 Publish</button><button class="btn primary" id="newEp">+ New endpoint</button></div>
+      <div class="card"><table><tr><th>Name</th><th>Channel</th><th>Target</th><th>Version</th><th>Status</th><th></th></tr>
+      ${eps.map((e) => `<tr class="click" data-id="${esc(e.id)}"><td><b>${esc(e.name)}</b><div class="muted small">${esc(e.id)}</div></td><td><span class="pill">${esc(e.channel)}</span></td><td>${esc(tName(e.target))}</td><td>${ver(e)}</td><td>${e.enabled === false ? '<span class="pill closed">disabled</span>' : '<span class="pill bot">live</span>'}</td><td>›</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No endpoints</td></tr>'}</table></div>
       <div id="epForm"></div>`;
     $$('tr[data-id]').forEach((tr) => (tr.onclick = () => go('/endpoints/' + tr.dataset.id)));
     const form = (ep) => {
@@ -587,6 +630,7 @@
           <div class="grid g2"><label>Channel<select id="e_ch" ${isNew ? '' : 'disabled'}>${META.channels.map((c) => `<option ${c === ch ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
           <label>Target<select id="e_target">${targets(ep.target)}</select></label></div>
           <div id="e_cfg">${(CH_FIELDS[ch] || []).map(([k, l]) => `<label>${l}<input data-cfg="${k}" value="${esc(cfg[k] || '')}"></label>`).join('')}</div>
+          <label>Version <span class="hint">what customers on this endpoint get</span><select id="e_snap"><option value="">✏️ Live draft (changes apply immediately)</option>${snaps.map((sn) => `<option value="${esc(sn.id)}" ${sn.id === ep.snapshotId ? 'selected' : ''}>📦 ${esc(sn.name)} — ${fmt(sn.createdAt)}</option>`).join('')}</select></label>
           <label><input type="checkbox" id="e_en" ${ep.enabled !== false ? 'checked' : ''}>Enabled</label>
           <div class="row"><button class="btn primary" id="e_save">${isNew ? 'Create' : 'Save'}</button>${isNew ? '' : '<button class="btn danger" id="e_del">Delete</button>'}</div></div>
         ${isNew ? '' : `<div class="card"><h2>Integration</h2>${info[ch]}<p class="muted small">Endpoint id: <code>${esc(ep.id)}</code></p></div>`}</div>`;
@@ -594,13 +638,14 @@
       $('#e_save').onclick = safe(async () => {
         const [type, tid] = $('#e_target').value.split(':');
         const config = { ...cfg }; $$('[data-cfg]').forEach((i) => (config[i.dataset.cfg] = i.value.trim()));
-        const body = { name: $('#e_name').value.trim(), target: { type, id: tid }, config, enabled: $('#e_en').checked };
+        const body = { name: $('#e_name').value.trim(), target: { type, id: tid }, config, enabled: $('#e_en').checked, snapshotId: $('#e_snap').value };
         if (isNew) { body.channel = $('#e_ch').value; const r = await api('POST', '/endpoints', body); go('/endpoints/' + r.id); }
         else { await api('PUT', '/endpoints/' + ep.id, body); toast('Saved'); route(); }
       });
       if (!isNew) $('#e_del').onclick = safe(async () => { if (!confirm('Delete endpoint?')) return; await api('DELETE', '/endpoints/' + ep.id); go('/endpoints'); });
     };
     $('#newEp').onclick = () => form({});
+    $('#pubEp').onclick = publishDialog;
     if (cur) form(cur);
   };
 
@@ -623,7 +668,7 @@
     let rows = await api('GET', '/conversations?status=handover,human');
     let sel = id || rows[0]?.id || null;
     let shownStatus = null;
-    const agentName = localStorage.getItem('mcb_agent_name') || 'Agent';
+    const agentName = localStorage.getItem('mcb_agent_name') || ME?.name || 'Agent';
     view().innerHTML = `<div class="page-hd"><h1>Live Inbox</h1><span class="muted">Conversations handed over to human agents</span><span class="sp"></span><label class="row" style="margin:0">Your name<input id="agName" value="${esc(agentName)}" style="width:140px;margin:0"></label></div>
       <div class="inbox"><div class="card inbox-list" id="ilist"></div><div class="card" id="ichat"></div></div>`;
     $('#agName').onchange = (e) => localStorage.setItem('mcb_agent_name', e.target.value);
@@ -662,13 +707,14 @@
     if (id) {
       const c = await api('GET', '/conversations/' + id);
       view().innerHTML = `<div class="page-hd"><a href="#/conversations">← Conversations</a><h1>${esc(c.userId)}</h1><span class="pill ${c.status}">${c.status}</span><span class="sp"></span>
-        ${['handover', 'human'].includes(c.status) ? `<a class="btn" href="#/inbox/${esc(c.id)}">Open in inbox</a>` : '<button class="btn" id="take">Take over</button>'}<button class="btn danger" id="del">Delete</button></div>
+        ${['handover', 'human'].includes(c.status) ? `<a class="btn" href="#/inbox/${esc(c.id)}">Open in inbox</a>` : '<button class="btn" id="take">Take over</button>'}<button class="btn" id="mkTest">🧪 Create test</button><button class="btn danger" id="del">Delete</button></div>
         <div class="grid g2"><div class="card"><h2>Transcript</h2><div class="transcript">${transcript(c.messages)}</div></div>
         <div><div class="card"><h2>Details</h2><table><tr><td class="muted">Channel</td><td>${esc(c.channel)}</td></tr><tr><td class="muted">Endpoint</td><td>${esc(c.endpointId)}</td></tr><tr><td class="muted">Target</td><td>${esc(c.target?.type)}: ${esc(c.target?.id)}</td></tr><tr><td class="muted">Started</td><td>${fmt(c.createdAt)}</td></tr><tr><td class="muted">Handovers</td><td>${c.handoverCount || 0}</td></tr></table></div>
         <div class="card"><h2>Context</h2><pre class="code">${esc(JSON.stringify(c.context, null, 2))}</pre></div>
         <div class="card"><h2>Execution trace</h2><pre class="code">${esc(JSON.stringify(c.trace.slice(-10), null, 2))}</pre></div></div></div>`;
-      $('#take') && ($('#take').onclick = safe(async () => { await api('POST', `/conversations/${id}/takeover`, { agentName: localStorage.getItem('mcb_agent_name') || 'Agent' }); go('/inbox/' + id); }));
+      $('#take') && ($('#take').onclick = safe(async () => { await api('POST', `/conversations/${id}/takeover`, { agentName: localStorage.getItem('mcb_agent_name') || ME?.name || 'Agent' }); go('/inbox/' + id); }));
       $('#del').onclick = safe(async () => { if (!confirm('Delete conversation?')) return; await api('DELETE', '/conversations/' + id); go('/conversations'); });
+      $('#mkTest').onclick = safe(async () => { const sim = await api('POST', '/simulations/from-conversation', { conversationId: id }); toast('Test created from this conversation'); go('/simulator/' + sim.id); });
       return;
     }
     const params = new URLSearchParams(sessionStorage.getItem('mcb_conv_filter') || '');
@@ -684,18 +730,204 @@
     $('#fs').onchange = apply; $('#fc').onchange = apply; $('#fq').onkeydown = (e) => { if (e.key === 'Enter') apply(); };
   };
 
-  // ---------------- snapshots ----------------
+  // ---------------- modal helper ----------------
+  function modal(title, bodyHtml, { okText = 'OK', onOk, wide } = {}) {
+    $('#modal')?.remove();
+    const m = document.createElement('div'); m.id = 'modal'; m.className = 'modal-bg';
+    m.innerHTML = `<div class="modal ${wide ? 'wide' : ''}"><div class="modal-hd"><b>${esc(title)}</b><button class="btn xs" data-x>×</button></div><div class="modal-body">${bodyHtml}</div>${onOk ? `<div class="modal-ft"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>${esc(okText)}</button></div>` : ''}</div>`;
+    document.body.appendChild(m);
+    const close = () => m.remove();
+    $$('[data-x]', m).forEach((b) => (b.onclick = close));
+    m.onclick = (e) => { if (e.target === m) close(); };
+    if (onOk) $('[data-ok]', m).onclick = safe(async () => { if ((await onOk(m)) !== false) close(); });
+    return m;
+  }
+  const publishDialog = safe(async () => {
+    const eps = await api('GET', '/endpoints');
+    modal('🚀 Publish a release', `<p class="muted small">Takes a snapshot of the current draft (flows, agents, NLU, knowledge) and deploys it to the selected endpoints. Customers keep getting that frozen version while you continue editing.</p>
+      <label>Release name<input id="pubName" value="Release ${new Date().toISOString().slice(0, 16).replace('T', ' ')}"></label>
+      <label>Notes<input id="pubDesc" placeholder="What changed?"></label>
+      <b class="small">Deploy to</b>${eps.map((e) => `<label class="chk"><input type="checkbox" class="pubEp" value="${esc(e.id)}" checked>${esc(e.name)} <span class="pill" style="margin-left:6px">${esc(e.channel)}</span></label>`).join('') || '<p class="muted">No endpoints</p>'}`,
+    { okText: 'Publish', onOk: async (m) => {
+      const s = await api('POST', '/publish', { name: $('#pubName', m).value, description: $('#pubDesc', m).value, endpointIds: $$('.pubEp:checked', m).map((x) => x.value) });
+      toast(`Published "${s.name}" to ${s.deployedTo.length} endpoint(s)`); route();
+    } });
+  });
+
+  // ---------------- snapshots & releases ----------------
   VIEWS.snapshots = async () => {
-    const snaps = await api('GET', '/snapshots');
-    view().innerHTML = `<div class="page-hd"><h1>Snapshots</h1><span class="muted">Version and roll back agents, flows, endpoints and knowledge</span><span class="sp"></span>
-        <button class="btn" id="exp">⬇ Export project</button><label class="btn" style="margin:0">⬆ Import<input type="file" id="imp" accept=".json" class="hidden"></label><button class="btn primary" id="snap">+ Create snapshot</button></div>
-      <div class="card"><table><tr><th>Name</th><th>Contents</th><th>Created</th><th></th></tr>
-      ${snaps.map((s) => `<tr><td><b>${esc(s.name)}</b></td><td class="small muted">${Object.entries(s.counts).map(([k, v]) => `${v} ${k}`).join(' · ')}</td><td>${fmt(s.createdAt)}</td><td style="text-align:right"><button class="btn sm" data-restore="${esc(s.id)}">Restore</button> <button class="btn sm danger" data-del="${esc(s.id)}">×</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No snapshots yet — create one before making big changes.</td></tr>'}</table></div>`;
+    const [snaps, eps] = await Promise.all([api('GET', '/snapshots'), api('GET', '/endpoints')]);
+    snaps.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    view().innerHTML = `<div class="page-hd"><h1>Snapshots & Releases</h1><span class="sp"></span>
+        <button class="btn" id="exp">⬇ Export</button><label class="btn" style="margin:0">⬆ Import<input type="file" id="imp" accept=".json" class="hidden"></label><button class="btn" id="snap">+ Snapshot</button><button class="btn primary" id="pub">🚀 Publish</button></div>
+      <div class="card"><h2>Endpoints</h2><table><tr><th>Endpoint</th><th>Running</th></tr>${eps.map((e) => { const s = snaps.find((x) => x.id === e.snapshotId); return `<tr><td><b>${esc(e.name)}</b> <span class="pill">${esc(e.channel)}</span></td><td>${s ? `<span class="pill rel">📦 ${esc(s.name)}</span>` : '<span class="pill draft">✏️ Live draft</span>'}</td></tr>`; }).join('')}</table>
+        <p class="muted small">"Live draft" endpoints change immediately when you save. Endpoints running a release only change when you publish again.</p></div>
+      <div class="card"><h2>Snapshots</h2><table><tr><th>Name</th><th>Contents</th><th>Deployed to</th><th>Created</th><th></th></tr>
+      ${snaps.map((s) => `<tr><td><b>${esc(s.name)}</b>${s.description ? `<div class="small muted">${esc(s.description)}</div>` : ''}</td><td class="small muted">${Object.entries(s.counts).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(' · ')}</td><td>${s.deployedTo.map((d) => `<span class="pill rel">${esc(d.name)}</span>`).join(' ') || '<span class="muted small">—</span>'}</td><td class="small">${fmt(s.createdAt)}<div class="muted">${esc(s.createdBy || '')}</div></td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-deploy="${esc(s.id)}">Deploy…</button> <button class="btn sm" data-restore="${esc(s.id)}">Restore to draft</button> <button class="btn sm danger" data-del="${esc(s.id)}">×</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No snapshots yet.</td></tr>'}</table></div>`;
+    $('#pub').onclick = publishDialog;
     $('#snap').onclick = safe(async () => { const name = prompt('Snapshot name', `Snapshot ${new Date().toLocaleString()}`); if (name == null) return; await api('POST', '/snapshots', { name }); route(); });
-    $$('[data-restore]').forEach((b) => (b.onclick = safe(async () => { if (!confirm('Restore this snapshot? Current agents, flows, endpoints and knowledge will be replaced.')) return; await api('POST', `/snapshots/${b.dataset.restore}/restore`); toast('Snapshot restored'); })));
+    $$('[data-deploy]').forEach((b) => (b.onclick = () => modal('Deploy snapshot', `<p class="muted small">Choose which endpoints run this snapshot. Unticked endpoints that currently run it switch back to the live draft.</p>${eps.map((e) => `<label class="chk"><input type="checkbox" class="depEp" value="${esc(e.id)}" ${e.snapshotId === b.dataset.deploy ? 'checked' : ''}>${esc(e.name)}</label>`).join('')}`, { okText: 'Deploy', onOk: async (m) => {
+      const want = new Set($$('.depEp:checked', m).map((x) => x.value));
+      for (const e of eps) {
+        if (want.has(e.id) && e.snapshotId !== b.dataset.deploy) await api('PUT', '/endpoints/' + e.id, { snapshotId: b.dataset.deploy });
+        if (!want.has(e.id) && e.snapshotId === b.dataset.deploy) await api('PUT', '/endpoints/' + e.id, { snapshotId: '' });
+      }
+      toast('Deployment updated'); route();
+    } })));
+    $$('[data-restore]').forEach((b) => (b.onclick = safe(async () => { if (!confirm('Replace the current draft (agents, flows, NLU, knowledge, endpoints) with this snapshot? Endpoint deployments are kept.')) return; await api('POST', `/snapshots/${b.dataset.restore}/restore`); toast('Draft restored from snapshot'); })));
     $$('[data-del]').forEach((b) => (b.onclick = safe(async () => { if (!confirm('Delete snapshot?')) return; await api('DELETE', '/snapshots/' + b.dataset.del); route(); })));
     $('#exp').onclick = safe(async () => { const d = await api('GET', '/export'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' })); a.download = 'mychatbot-project.json'; a.click(); });
-    $('#imp').onchange = safe(async (e) => { const f = e.target.files[0]; if (!f || !confirm('Import will replace the current project. Continue?')) return; await api('POST', '/import', JSON.parse(await f.text())); toast('Project imported'); });
+    $('#imp').onchange = safe(async (e) => { const f = e.target.files[0]; if (!f || !confirm('Import will replace the current project draft. Continue?')) return; await api('POST', '/import', JSON.parse(await f.text())); toast('Project imported'); });
+  };
+
+  // ---------------- simulator ----------------
+  const statusPill = (s) => s ? `<span class="pill sim-${esc(s)}">${{ passed: '✓ passed', failed: '✗ failed', error: '⚠ error' }[s] || esc(s)}</span>` : '<span class="pill">not run</span>';
+  function runHtml(run) {
+    return `<div class="row" style="margin-bottom:8px">${statusPill(run.status)}<span class="muted small">${esc(run.reason || '')} · ${fmt(run.finishedAt)} · by ${esc(run.triggeredBy || '')}</span></div>
+      ${(run.steps || []).map((st, i) => `<div class="sim-step ${st.assertions?.some((a) => !a.ok) ? 'bad' : ''}"><div class="small muted">Step ${i + 1}${st.intent ? ` · intent <span class="pill intent">${esc(st.intent)}</span>` : ''}${st.status !== 'bot' ? ` · <span class="pill ${esc(st.status)}">${esc(st.status)}</span>` : ''}</div>
+        <div class="msg user">${esc(st.user)}</div>${(st.bot || []).map((b) => `<div class="msg bot">${esc(b)}</div>`).join('')}${st.richMedia?.length ? `<div class="small muted">rich media: ${esc(st.richMedia.join(', '))}</div>` : ''}
+        ${(st.assertions || []).map((a) => `<div class="assert ${a.ok ? 'ok' : 'no'}">${a.ok ? '✓' : '✗'} ${esc(a.label)}</div>`).join('')}</div>`).join('') || '<p class="muted">No steps ran.</p>'}`;
+  }
+  VIEWS.simulator = async (id) => {
+    if (id) return simEditor(id);
+    const sims = await api('GET', '/simulations');
+    const ok = sims.filter((s) => s.lastRun?.status === 'passed').length;
+    view().innerHTML = `<div class="page-hd"><h1>Simulator</h1><span class="muted">Regression tests for your flows and agents</span><span class="sp"></span><button class="btn" id="newSim">+ New test</button><button class="btn primary" id="runAll">▶ Run all</button></div>
+      <div class="grid g3"><div class="card stat"><div class="l">Tests</div><div class="v">${sims.length}</div></div><div class="card stat"><div class="l">Passing</div><div class="v" style="color:var(--ok)">${ok}</div></div><div class="card stat"><div class="l">Failing / error</div><div class="v" style="color:var(--bad)">${sims.filter((s) => s.lastRun && s.lastRun.status !== 'passed').length}</div></div></div>
+      <div class="card"><table><tr><th>Test</th><th>Type</th><th>Target</th><th>Last result</th><th></th></tr>
+      ${sims.map((s) => `<tr class="click" data-id="${esc(s.id)}"><td><b>${esc(s.name)}</b><div class="small muted">${s.type === 'persona' ? esc(s.mission || '') : `${(s.steps || []).length} steps`}</div></td><td><span class="pill">${s.type === 'persona' ? '🎭 persona' : '📜 script'}</span></td><td class="small">${esc(s.target?.type || '')}</td><td>${statusPill(s.lastRun?.status)}<div class="small muted">${esc(s.lastRun?.reason || '')}</div></td><td><button class="btn sm" data-run="${esc(s.id)}">▶ Run</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No tests yet. Create one, or open a conversation and click "Create test".</td></tr>'}</table></div>`;
+    $$('tr[data-id]').forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest('button')) go('/simulator/' + tr.dataset.id); }));
+    $$('[data-run]').forEach((b) => (b.onclick = safe(async () => { b.textContent = '…'; const r = await api('POST', `/simulations/${b.dataset.run}/run`); toast(`${r.name}: ${r.status}`, r.status !== 'passed'); route(); })));
+    $('#runAll').onclick = safe(async () => { $('#runAll').textContent = 'Running…'; const r = await api('POST', '/simulations/run-all'); toast(`${r.passed}/${r.total} passed${r.failed ? `, ${r.failed} failed` : ''}${r.errors ? `, ${r.errors} errors` : ''}`, r.passed !== r.total); route(); });
+    $('#newSim').onclick = safe(async () => {
+      const eps = await api('GET', '/endpoints');
+      const name = prompt('Test name', 'New test'); if (!name) return;
+      const persona = confirm('Persona simulation (an LLM plays the customer)? Cancel = scripted test');
+      const s = await api('POST', '/simulations', { name, type: persona ? 'persona' : 'script', target: eps[0] ? { type: 'endpoint', id: eps[0].id } : undefined, steps: persona ? [] : [{ user: 'hi', expect: {} }], maxTurns: 8 });
+      go('/simulator/' + s.id);
+    });
+  };
+  async function simEditor(id) {
+    const [s, eps, flows, agents, runs] = await Promise.all([api('GET', '/simulations/' + id), api('GET', '/endpoints'), api('GET', '/flows'), api('GET', '/agents'), api('GET', `/simulations/${id}/runs`)]);
+    s.steps ||= [];
+    const tgt = (t) => [...eps.map((e) => ['endpoint', e, `Endpoint: ${e.name}`]), ...flows.map((f) => ['flow', f, `Flow (draft): ${f.name}`]), ...agents.map((a) => ['agent', a, `AI Agent (draft): ${a.name}`])].map(([ty, x, l]) => `<option value="${ty}:${esc(x.id)}" ${t?.type === ty && t?.id === x.id ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    const stepRow = (st, i) => `<tr data-i="${i}"><td class="muted">${i + 1}</td><td><input class="st-user" value="${esc(st.user || '')}" placeholder="user says…"></td>
+      <td><input class="st-contains" value="${esc(st.expect?.contains || '')}" placeholder="reply contains"></td><td><input class="st-intent" value="${esc(st.expect?.intent || '')}" placeholder="intent"></td>
+      <td><select class="st-rich"><option value=""></option>${['buttons', 'gallery', 'list', 'image', 'datePicker'].map((r) => `<option ${st.expect?.richMedia === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+      <td><select class="st-status"><option value=""></option>${['bot', 'handover'].map((r) => `<option ${st.expect?.status === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+      <td><input class="st-regex" value="${esc(st.expect?.regex || '')}" placeholder="regex"></td><td><button class="btn xs danger st-del">×</button></td></tr>`;
+    view().innerHTML = `<div class="page-hd"><a href="#/simulator">← Simulator</a><input id="s_name" value="${esc(s.name)}" style="max-width:360px;font-weight:600;margin:0"><span class="sp"></span><button class="btn danger" id="s_del">Delete</button><button class="btn" id="s_save">Save</button><button class="btn primary" id="s_run">▶ Save & run</button></div>
+      <div class="grid" style="grid-template-columns:1.3fr 1fr">
+        <div class="card"><div class="grid g2"><label>Type<select id="s_type"><option value="script" ${s.type !== 'persona' ? 'selected' : ''}>📜 Scripted steps</option><option value="persona" ${s.type === 'persona' ? 'selected' : ''}>🎭 LLM persona</option></select></label>
+          <label>Target<select id="s_target">${tgt(s.target)}</select></label></div>
+          <div id="s_script" class="${s.type === 'persona' ? 'hidden' : ''}"><h3>Steps <span class="muted small">Every filled expectation must hold for the step to pass</span></h3>
+            <div style="overflow-x:auto"><table class="steps"><tr><th>#</th><th>User says</th><th>Reply contains</th><th>Intent</th><th>Rich media</th><th>Status</th><th>Regex</th><th></th></tr><tbody id="s_steps">${s.steps.map(stepRow).join('')}</tbody></table></div>
+            <button class="btn sm" id="s_add">+ Step</button></div>
+          <div id="s_persona" class="${s.type === 'persona' ? '' : 'hidden'}">
+            <label>Persona <span class="hint">who the simulated customer is</span><textarea id="s_p">${esc(s.persona || '')}</textarea></label>
+            <label>Mission <span class="hint">what they want to achieve</span><textarea id="s_m">${esc(s.mission || '')}</textarea></label>
+            <label>Success criteria <span class="hint">judged by an LLM from the transcript</span><textarea id="s_c">${esc(s.successCriteria || '')}</textarea></label>
+            <div class="grid g2"><label>LLM from agent <span class="hint">needs a real provider</span><select id="s_llm"><option value="">— select —</option>${agents.map((a) => `<option value="${esc(a.id)}" ${a.id === s.llmAgentId ? 'selected' : ''}>${esc(a.name)} (${esc(a.llm?.provider || 'mock')})</option>`).join('')}</select></label>
+            <label>Max turns<input id="s_turns" type="number" min="1" max="20" value="${s.maxTurns || 8}"></label></div>
+            <label>First message (optional)<input id="s_first" value="${esc(s.firstMessage || '')}"></label></div>
+        </div>
+        <div><div class="card" id="s_result"><h2>Last run</h2><p class="muted">Not run yet.</p></div>
+          <div class="card"><h2>History</h2><table>${runs.map((r) => `<tr class="click" data-run="${esc(r.id)}"><td>${statusPill(r.status)}</td><td class="small">${esc(r.reason || '')}</td><td class="muted small">${ago(r.finishedAt)}</td></tr>`).join('') || '<tr><td class="muted">No runs</td></tr>'}</table></div></div>
+      </div>`;
+    const showRun = safe(async (rid) => { const r = await api('GET', '/simulationRuns/' + rid); $('#s_result').innerHTML = `<h2>Run result</h2>${runHtml(r)}`; });
+    if (runs[0]) showRun(runs[0].id);
+    $$('[data-run]').forEach((tr) => (tr.onclick = () => showRun(tr.dataset.run)));
+    const bindDel = () => $$('.st-del').forEach((b) => (b.onclick = () => b.closest('tr').remove()));
+    bindDel();
+    $('#s_add').onclick = () => { $('#s_steps').insertAdjacentHTML('beforeend', stepRow({}, $$('#s_steps tr').length)); bindDel(); };
+    $('#s_type').onchange = (e) => { $('#s_script').classList.toggle('hidden', e.target.value === 'persona'); $('#s_persona').classList.toggle('hidden', e.target.value !== 'persona'); };
+    const collect = () => {
+      const [ty, tid] = $('#s_target').value.split(':');
+      const steps = $$('#s_steps tr').map((tr) => {
+        const expect = {}; const v = (c) => $(c, tr).value.trim();
+        if (v('.st-contains')) expect.contains = v('.st-contains'); if (v('.st-intent')) expect.intent = v('.st-intent');
+        if (v('.st-rich')) expect.richMedia = v('.st-rich'); if (v('.st-status')) expect.status = v('.st-status'); if (v('.st-regex')) expect.regex = v('.st-regex');
+        return { user: v('.st-user'), expect };
+      }).filter((x) => x.user);
+      return { name: $('#s_name').value.trim(), type: $('#s_type').value, target: { type: ty, id: tid }, steps, persona: $('#s_p').value, mission: $('#s_m').value, successCriteria: $('#s_c').value, llmAgentId: $('#s_llm').value || undefined, maxTurns: Number($('#s_turns').value) || 8, firstMessage: $('#s_first').value };
+    };
+    $('#s_save').onclick = safe(async () => { await api('PUT', '/simulations/' + id, collect()); toast('Saved'); });
+    $('#s_run').onclick = safe(async () => { await api('PUT', '/simulations/' + id, collect()); $('#s_result').innerHTML = '<h2>Running…</h2>'; const r = await api('POST', `/simulations/${id}/run`); $('#s_result').innerHTML = `<h2>Run result</h2>${runHtml(r)}`; });
+    $('#s_del').onclick = safe(async () => { if (!confirm('Delete this test?')) return; await api('DELETE', '/simulations/' + id); go('/simulator'); });
+  }
+
+  // ---------------- insights ----------------
+  VIEWS.insights = async (flowId) => {
+    const days = Number(sessionStorage.getItem('mcb_ins_days') || 14);
+    const [a, flows, un] = await Promise.all([api('GET', `/analytics?days=${days}`), api('GET', '/flows'), api('GET', `/insights/unrecognized?days=${days}`)]);
+    const flow = flows.find((f) => f.id === flowId) || flows[0];
+    const fi = flow ? await api('GET', `/insights/flows/${flow.id}?days=${days}`) : null;
+    const allIntents = [...new Set(flows.flatMap((f) => (f.intents || []).map((i) => i.name)))];
+    const rows = flow ? (flow.nodes || []).map((n) => ({ n, ...fi.nodes[n.id] })).filter((r) => r.visits).sort((x, y) => y.visits - x.visits) : [];
+    view().innerHTML = `<div class="page-hd"><h1>Insights</h1><span class="sp"></span><select id="insDays" style="width:140px;margin:0">${[7, 14, 30, 90].map((d) => `<option value="${d}" ${d === days ? 'selected' : ''}>Last ${d} days</option>`).join('')}</select></div>
+      <div class="grid g4">
+        <div class="card stat"><div class="l">Conversations</div><div class="v">${a.conversations}</div></div>
+        <div class="card stat"><div class="l">Goal completion</div><div class="v">${a.goalRate == null ? '—' : a.goalRate + '%'}</div><div class="muted small">conversations reaching a goal</div></div>
+        <div class="card stat"><div class="l">NLU recognition</div><div class="v">${a.recognitionRate == null ? '—' : a.recognitionRate + '%'}</div><div class="muted small">messages matched to an intent</div></div>
+        <div class="card stat"><div class="l">Containment</div><div class="v">${a.containmentRate == null ? '—' : a.containmentRate + '%'}</div><div class="muted small">no human needed</div></div>
+      </div>
+      <div class="grid g2">
+        <div class="card"><div class="row"><h2 style="flex:1;margin:0">Flow paths</h2><select id="insFlow" style="width:220px">${flows.map((f) => `<option value="${esc(f.id)}" ${f.id === flow?.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>${flow ? `<a class="btn sm" href="#/flows/${esc(flow.id)}" onclick="sessionStorage.setItem('mcb_overlay','1')">Show on chart</a>` : ''}</div>
+          ${fi ? `<p class="muted small">${fi.conversations} conversations entered this flow · ${fi.withGoal} reached a goal. Drop-off = customer stopped answering at that step (idle 10 min, no goal).</p>
+          <table><tr><th>Node</th><th>Reached</th><th></th><th>Drop-offs</th></tr>${rows.map((r) => `<tr><td><span style="color:${meta(r.n.type).color}">${esc(meta(r.n.type).icon)}</span> ${esc(r.n.label || r.n.id)}</td><td>${r.visits}</td><td style="width:35%"><div class="track"><div class="fill" style="width:${fi.conversations ? (r.visits / fi.conversations) * 100 : 0}%"></div></div></td><td>${r.dropOffs ? `<span class="pill handover">${r.dropOffs}</span>` : '<span class="muted">0</span>'}</td></tr>`).join('') || '<tr><td class="muted">No traffic yet</td></tr>'}</table>` : '<p class="muted">No flows</p>'}</div>
+        <div class="card"><h2>Intent trainer <span class="muted small">messages the NLU did not understand</span></h2>
+          <table>${un.map((u, i) => `<tr><td><b>${esc(u.text)}</b><div class="small muted">${u.count}× · ${ago(u.lastTs)} · score ${u.score ?? 0}</div></td>
+            <td style="width:200px"><input list="intentList" class="tr-int" data-i="${i}" placeholder="assign intent…"></td><td style="white-space:nowrap"><button class="btn xs" data-train="${i}">Add</button> <button class="btn xs" data-ign="${i}">Ignore</button></td></tr>`).join('') || '<tr><td class="muted">🎉 Nothing unrecognized</td></tr>'}</table>
+          <datalist id="intentList">${allIntents.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div>
+      </div>
+      <div class="grid g2"><div class="card"><h2>Goals reached</h2>${Object.entries(a.goals || {}).map(([k, v]) => `<div class="hbar"><div class="lbl">${esc(k)}</div><div class="track"><div class="fill" style="width:${a.conversations ? (v / a.conversations) * 100 : 0}%"></div></div><div class="n">${v}</div></div>`).join('') || '<p class="muted">No goals reached yet. Add Goal nodes to your flows.</p>'}</div>
+        <div class="card"><h2>Top intents</h2>${Object.entries(a.intents || {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<div class="hbar"><div class="lbl">${esc(k)}</div><div class="track"><div class="fill" style="width:${(v / Math.max(...Object.values(a.intents))) * 100}%"></div></div><div class="n">${v}</div></div>`).join('') || '<p class="muted">No data</p>'}</div></div>`;
+    $('#insDays').onchange = (e) => { sessionStorage.setItem('mcb_ins_days', e.target.value); route(); };
+    $('#insFlow') && ($('#insFlow').onchange = (e) => go('/insights/' + e.target.value));
+    $$('[data-train]').forEach((b) => (b.onclick = safe(async () => {
+      const u = un[b.dataset.train]; const intent = $(`.tr-int[data-i="${b.dataset.train}"]`).value.trim();
+      if (!intent) return toast('Type or pick an intent', true);
+      await api('POST', `/flows/${u.flowId}/intents/${encodeURIComponent(intent)}/examples`, { text: u.text });
+      await api('POST', '/insights/unrecognized/ignore', { text: u.text });
+      toast(`Added to ${intent}`); route();
+    })));
+    $$('[data-ign]').forEach((b) => (b.onclick = safe(async () => { await api('POST', '/insights/unrecognized/ignore', { text: un[b.dataset.ign].text }); route(); })));
+  };
+
+  // ---------------- users & audit (admin) ----------------
+  VIEWS.users = async () => {
+    const [users, audit] = await Promise.all([api('GET', '/users'), api('GET', '/audit?limit=100')]);
+    view().innerHTML = `<div class="page-hd"><h1>Users & Audit</h1><span class="sp"></span><button class="btn primary" id="newUser">+ Invite user</button></div>
+      <div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>Last login</th><th></th></tr>
+      ${users.map((u) => `<tr><td><b>${esc(u.name)}</b><div class="small muted">${esc(u.email)}</div></td><td><select data-role-of="${esc(u.id)}" style="width:130px;margin:0">${META.roles.map((r) => `<option ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+        <td>${u.disabled ? '<span class="pill closed">disabled</span>' : '<span class="pill bot">active</span>'}</td><td class="muted small">${u.lastLogin ? ago(u.lastLogin) : 'never'}</td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn xs" data-pw="${esc(u.id)}">Reset password</button> <button class="btn xs" data-dis="${esc(u.id)}" data-v="${u.disabled ? '' : '1'}">${u.disabled ? 'Enable' : 'Disable'}</button> ${u.id === ME.id ? '' : `<button class="btn xs danger" data-deluser="${esc(u.id)}">×</button>`}</td></tr>`).join('')}</table>
+        <div class="grid g4" style="margin-top:12px">${META.roles.map((r) => `<div class="small"><span class="role ${r}">${r}</span> ${esc(META.roleInfo[r])}</div>`).join('')}</div></div>
+      <div class="card"><h2>Audit log <span class="muted small">last 100 changes</span></h2><table><tr><th>When</th><th>Who</th><th>Action</th><th>Project</th></tr>
+      ${audit.map((x) => `<tr><td class="small">${fmt(x.ts)}</td><td>${esc(x.userName)} <span class="role ${esc(x.role)}">${esc(x.role)}</span></td><td class="small"><code>${esc(x.method)} ${esc(x.path)}</code>${x.summary ? ` · ${esc(x.summary)}` : ''}</td><td class="small muted">${esc(PROJECTS.find((p) => p.id === x.projectId)?.name || '')}</td></tr>`).join('') || '<tr><td class="muted">No changes yet</td></tr>'}</table></div>`;
+    $('#newUser').onclick = () => modal('Invite user', `<label>Name<input id="nu_name"></label><label>Email<input id="nu_email" type="email"></label><label>Role<select id="nu_role">${META.roles.map((r) => `<option ${r === 'builder' ? 'selected' : ''}>${r}</option>`).join('')}</select></label><label>Initial password <span class="hint">min 8 characters</span><input id="nu_pw" type="text" value="${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}"></label>`, { okText: 'Create', onOk: async (m) => {
+      await api('POST', '/users', { name: $('#nu_name', m).value, email: $('#nu_email', m).value, role: $('#nu_role', m).value, password: $('#nu_pw', m).value });
+      toast('User created — share the password with them'); route();
+    } });
+    $$('[data-role-of]').forEach((s) => (s.onchange = safe(async () => { await api('PUT', '/users/' + s.dataset.roleOf, { role: s.value }); toast('Role updated (user must sign in again)'); route(); })));
+    $$('[data-pw]').forEach((b) => (b.onclick = safe(async () => { const pw = prompt('New password (min 8 characters)'); if (!pw) return; await api('PUT', '/users/' + b.dataset.pw, { password: pw }); toast('Password reset'); })));
+    $$('[data-dis]').forEach((b) => (b.onclick = safe(async () => { await api('PUT', '/users/' + b.dataset.dis, { disabled: !!b.dataset.v }); route(); })));
+    $$('[data-deluser]').forEach((b) => (b.onclick = safe(async () => { if (!confirm('Delete user?')) return; await api('DELETE', '/users/' + b.dataset.deluser); route(); })));
+  };
+
+  // ---------------- projects (admin) ----------------
+  VIEWS.projects = async () => {
+    PROJECTS = await api('GET', '/projects');
+    view().innerHTML = `<div class="page-hd"><h1>Projects</h1><span class="muted">Separate bots/brands, each with its own agents, flows, endpoints, data and analytics</span><span class="sp"></span><button class="btn primary" id="newProj">+ New project</button></div>
+      <div class="card"><table><tr><th>Project</th><th>Contents</th><th>Created</th><th></th></tr>
+      ${PROJECTS.map((p) => `<tr><td><b>${esc(p.name)}</b>${p.id === PROJECT ? ' <span class="pill bot">current</span>' : ''}<div class="small muted">${esc(p.description || '')}</div></td><td class="small muted">${Object.entries(p.counts).map(([k, v]) => `${v} ${k}`).join(' · ')}</td><td class="small">${fmt(p.createdAt)}</td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn xs" data-open="${esc(p.id)}">Open</button> <button class="btn xs" data-ren="${esc(p.id)}">Rename</button> <button class="btn xs danger" data-delp="${esc(p.id)}">Delete</button></td></tr>`).join('')}</table></div>`;
+    const open = async (pid) => { PROJECT = pid; localStorage.setItem('mcb_project', pid); await boot(); go('/dashboard'); };
+    $('#newProj').onclick = () => modal('New project', `<label>Name<input id="np_name"></label><label>Description<input id="np_desc"></label><label>Start from<select id="np_tpl"><option value="empty">Empty project</option><option value="demo">AutoCare demo</option></select></label>`, { okText: 'Create', onOk: async (m) => { const p = await api('POST', '/projects', { name: $('#np_name', m).value, description: $('#np_desc', m).value, template: $('#np_tpl', m).value }); await open(p.id); } });
+    $$('[data-open]').forEach((b) => (b.onclick = safe(() => open(b.dataset.open))));
+    $$('[data-ren]').forEach((b) => (b.onclick = safe(async () => { const p = PROJECTS.find((x) => x.id === b.dataset.ren); const name = prompt('Project name', p.name); if (!name) return; await api('PUT', '/projects/' + p.id, { name }); await boot(); go('/projects'); })));
+    $$('[data-delp]').forEach((b) => (b.onclick = safe(async () => { const p = PROJECTS.find((x) => x.id === b.dataset.delp); if (prompt(`Type the project name to delete it and ALL its data:\n${p.name}`) !== p.name) return; await api('DELETE', '/projects/' + p.id); if (PROJECT === p.id) PROJECT = ''; await boot(); go('/projects'); })));
   };
 
   // ---------------- playground ----------------

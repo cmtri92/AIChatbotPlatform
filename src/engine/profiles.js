@@ -1,11 +1,11 @@
 // Contact Profiles — persistent memory about a user across conversations and channels.
 const store = require('../store');
 
-function getOrCreate({ userId, channel, defaults = {} }) {
+function getOrCreate({ projectId, userId, channel, defaults = {} }) {
   if (!userId) return null;
-  let p = store.list('profiles', (x) => x.userId === userId)[0];
+  let p = store.list('profiles', (x) => x.userId === userId && x.projectId === projectId)[0];
   if (!p) {
-    p = store.insert('profiles', { userId, channels: [channel].filter(Boolean), data: { ...clean(defaults) }, conversations: 0, lastSeen: store.now() }, 'prof');
+    p = store.insert('profiles', { projectId, userId, channels: [channel].filter(Boolean), data: { ...clean(defaults) }, conversations: 0, lastSeen: store.now() }, 'prof');
   } else {
     if (channel && !p.channels.includes(channel)) p.channels.push(channel);
     for (const [k, v] of Object.entries(clean(defaults))) if (p.data[k] == null) p.data[k] = v;

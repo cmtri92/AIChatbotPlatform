@@ -29,6 +29,7 @@ const step = async (name, fn) => { await fn(); passed++; console.log('  ✓', na
     const web = eps.find((e) => e.channel === 'webchat');
     const rest = eps.find((e) => e.channel === 'rest');
     const sid = 'sess-' + Date.now();
+    const chatAs = (session, text) => fetch(`${base}/ep/${web.id}/webchat/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: session, text }) }).then((r) => r.json());
     const chat = (text) => fetch(`${base}/ep/${web.id}/webchat/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: sid, text }) }).then((r) => r.json());
 
     const rich = (r, type) => r.outputs.find((o) => o.data?.richMedia?.type === type);
@@ -125,6 +126,117 @@ const step = async (name, fn) => { await fn(); passed++; console.log('  ✓', na
       await assert.rejects(api('POST', '/api/flows', { name: 'x', nodes: [{ id: 'a', type: 'nope' }] }));
     });
     await step('auth required', async () => { const r = await fetch(base + '/api/agents'); assert.equal(r.status, 401); });
+
+    // ---------------- Phase 2 ----------------
+    const as = async (token, method, p, body, project) => {
+      const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + token };
+      if (project) headers['x-project-id'] = project;
+      const r = await fetch(base + p, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    };
+    console.log('Users, roles, audit');
+    let adminTok;
+    await step('admin login (password = ADMIN_TOKEN on first start)', async () => {
+      const r = await as('', 'POST', '/api/auth/login', { email: 'admin@mychatbot.local', password: 'test-token' });
+      assert.equal(r.status, 200); adminTok = r.body.token; assert.equal((await as(adminTok, 'GET', '/api/auth/me')).body.role, 'admin');
+      assert.equal((await as('', 'POST', '/api/auth/login', { email: 'admin@mychatbot.local', password: 'nope' })).status, 401);
+    });
+    const mk = async (role) => { await as(adminTok, 'POST', '/api/users', { email: `${role}@t.io`, name: role, role, password: 'password123' }); return (await as('', 'POST', '/api/auth/login', { email: `${role}@t.io`, password: 'password123' })).body.token; };
+    const [builderTok, agentTok, viewerTok] = [await mk('builder'), await mk('agent'), await mk('viewer')];
+    await step('RBAC: viewer read-only, agent inbox-only, builder no user admin', async () => {
+      assert.equal((await as(viewerTok, 'GET', '/api/flows')).status, 200);
+      assert.equal((await as(viewerTok, 'POST', '/api/flows', { name: 'x' })).status, 403);
+      assert.equal((await as(agentTok, 'POST', '/api/flows', { name: 'x' })).status, 403);
+      const c = (await as(agentTok, 'GET', '/api/conversations')).body[0];
+      assert.equal((await as(agentTok, 'POST', `/api/conversations/${c.id}/takeover`, {})).status, 200);
+      assert.equal((await as(builderTok, 'GET', '/api/users')).status, 403);
+      assert.equal((await as(builderTok, 'POST', '/api/flows', { name: 'Builder flow' })).status, 201);
+    });
+    await step('role change revokes existing sessions', async () => {
+      const u = (await as(adminTok, 'GET', '/api/users')).body.find((x) => x.email === 'viewer@t.io');
+      await as(adminTok, 'PUT', `/api/users/${u.id}`, { role: 'agent' });
+      assert.equal((await as(viewerTok, 'GET', '/api/flows')).status, 401);
+    });
+    await step('audit log records who changed what', async () => {
+      const a = (await as(adminTok, 'GET', '/api/audit')).body;
+      assert.ok(a.some((x) => x.userName === 'builder' && x.path === '/flows' && x.method === 'POST'));
+    });
+
+    console.log('Projects');
+    const p1 = (await as(adminTok, 'GET', '/api/projects')).body[0];
+    let p2;
+    await step('new empty project is isolated', async () => {
+      p2 = (await as(adminTok, 'POST', '/api/projects', { name: 'Empty' })).body;
+      assert.equal((await as(adminTok, 'GET', '/api/flows', null, p2.id)).body.length, 0);
+      assert.equal((await as(adminTok, 'GET', `/api/flows/${main.id}`, null, p2.id)).status, 404);
+      assert.equal((await as(builderTok, 'POST', '/api/projects', { name: 'nope' })).status, 403);
+    });
+    await step('export/import copies a project with fresh ids', async () => {
+      const pkg = (await as(adminTok, 'GET', '/api/export', null, p1.id)).body;
+      await as(adminTok, 'POST', '/api/import', pkg, p2.id);
+      const f2 = (await as(adminTok, 'GET', '/api/flows', null, p2.id)).body;
+      assert.equal(f2.length, pkg.flows.length); assert.ok(!f2.some((f) => pkg.flows.some((x) => x.id === f.id)));
+      const ep2 = (await as(adminTok, 'GET', '/api/endpoints', null, p2.id)).body.find((e) => e.channel === 'webchat');
+      assert.ok(f2.some((f) => f.id === ep2.target.id), 'endpoint target remapped');
+    });
+    await step('project from demo template + delete project', async () => {
+      const p3 = (await as(adminTok, 'POST', '/api/projects', { name: 'Demo copy', template: 'demo' })).body;
+      assert.ok((await as(adminTok, 'GET', '/api/flows', null, p3.id)).body.length >= 2);
+      assert.equal((await as(adminTok, 'DELETE', `/api/projects/${p3.id}`)).status, 200);
+      assert.equal((await as(adminTok, 'GET', '/api/flows', null, p3.id)).body.length >= 2, true); // falls back to first project
+    });
+
+    console.log('Publishing (draft vs live)');
+    await step('published endpoint keeps running the snapshot while the draft changes', async () => {
+      const pub = (await as(adminTok, 'POST', '/api/publish', { name: 'v1', endpointIds: [web.id] })).body;
+      assert.deepEqual(pub.deployedTo.map((d) => d.id), [web.id]);
+      const f = (await as(adminTok, 'GET', `/api/flows/${main.id}`)).body;
+      f.nodes.find((n) => n.id === 'greet').config.text = 'DRAFT GREETING';
+      await as(adminTok, 'PUT', `/api/flows/${main.id}`, { nodes: f.nodes });
+      const live = await chatAs('pub1', 'hi'); assert.match(texts(live), /virtual assistant/); assert.doesNotMatch(texts(live), /DRAFT/);
+      const pg = (await as(adminTok, 'POST', '/api/playground', { target: { type: 'flow', id: main.id }, sessionId: 'draft', text: 'hi' })).body;
+      assert.match(pg.outputs[0].text, /DRAFT GREETING/);
+      assert.equal((await as(adminTok, 'DELETE', `/api/snapshots/${pub.id}`)).status, 400, 'deployed snapshot cannot be deleted');
+      await as(adminTok, 'PUT', `/api/endpoints/${web.id}`, { snapshotId: '' });
+      assert.match(texts(await chatAs('pub2', 'hi')), /DRAFT GREETING/);
+    });
+
+    console.log('Simulator');
+    await step('run all: 3 scripted tests pass, persona needs a real LLM', async () => {
+      const f = (await as(adminTok, 'GET', `/api/flows/${main.id}`)).body; // restore greeting
+      f.nodes.find((n) => n.id === 'greet').config.text = "Hi! I'm Ava, the virtual assistant for AutoCare Service Center 🚗";
+      await as(adminTok, 'PUT', `/api/flows/${main.id}`, { nodes: f.nodes });
+      const r = (await as(builderTok, 'POST', '/api/simulations/run-all')).body;
+      const bad = r.runs.filter((x) => x.status === 'failed');
+      assert.equal(r.passed, 3, JSON.stringify(bad)); assert.equal(r.errors, 1);
+      assert.equal((await as(adminTok, 'GET', '/api/conversations?channel=simulator')).body.length, 0, 'simulator cleans up');
+    });
+    await step('failing assertion is reported per step', async () => {
+      const sim = (await as(adminTok, 'POST', '/api/simulations', { name: 'should fail', type: 'script', target: { type: 'endpoint', id: web.id }, steps: [{ user: 'hi', expect: { contains: 'THIS IS NOT THERE' } }] })).body;
+      const run = (await as(adminTok, 'POST', `/api/simulations/${sim.id}/run`)).body;
+      assert.equal(run.status, 'failed'); assert.equal(run.steps[0].assertions[0].ok, false);
+    });
+    await step('create a test from a real conversation and replay it', async () => {
+      const r = await fetch(`${base}/ep/${rest.id}/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 'rec-1', text: 'how much is a tire rotation' }) }).then((x) => x.json());
+      const sim = (await as(adminTok, 'POST', '/api/simulations/from-conversation', { conversationId: r.conversationId })).body;
+      assert.equal(sim.steps.length, 1);
+      assert.equal((await as(adminTok, 'POST', `/api/simulations/${sim.id}/run`)).body.status, 'passed');
+    });
+
+    console.log('Insights');
+    await step('flow path analytics: visits and drop-offs per node', async () => {
+      const ins = (await as(adminTok, 'GET', `/api/insights/flows/${main.id}?idleMinutes=0`)).body;
+      assert.ok(ins.conversations >= 1); assert.ok(ins.nodes.greet.visits >= 1); assert.ok(ins.nodes.routeIntent.visits >= 1);
+      assert.ok(Object.values(ins.nodes).some((n) => n.dropOffs > 0));
+    });
+    await step('intent trainer: unrecognized input -> add as example -> recognized', async () => {
+      const un = (await as(adminTok, 'GET', '/api/insights/unrecognized')).body;
+      const item = un.find((u) => /opening hours/.test(u.text)); assert.ok(item);
+      await as(adminTok, 'POST', `/api/flows/${main.id}/intents/opening_hours/examples`, { text: item.text });
+      assert.equal((await as(adminTok, 'POST', `/api/flows/${main.id}/nlu`, { text: 'what are your opening hours' })).body.intent, 'opening_hours');
+      await as(adminTok, 'POST', '/api/insights/unrecognized/ignore', { text: 'something else' });
+      assert.ok(!(await as(adminTok, 'GET', '/api/insights/unrecognized')).body.some((u) => u.text === 'something else'));
+    });
     console.log(`\nAll ${passed} checks passed.`);
   } catch (e) {
     console.error('\nFAILED after', passed, 'checks:', e);

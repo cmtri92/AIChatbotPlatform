@@ -29,12 +29,13 @@ We accept cash, all major credit cards, bank transfer and mobile wallets. Fleet 
 Courtesy car
 Courtesy cars are available for services longer than 4 hours and must be reserved in advance. A valid driving licence is required.`;
 
-function seedIfEmpty() {
-  if (!store.isEmpty() || process.env.SKIP_SEED) return;
-  const ks = store.insert('knowledgeStores', { name: 'AutoCare Knowledge Base', description: 'FAQ, prices and policies' }, 'ks');
+// Create the AutoCare demo inside a project
+function seedDemo(projectId) {
+  const ins = (col, obj, prefix) => store.insert(col, { ...obj, projectId }, prefix);
+  const ks = ins('knowledgeStores', { name: 'AutoCare Knowledge Base', description: 'FAQ, prices and policies' }, 'ks');
   knowledge.addSource(ks.id, { title: 'AutoCare FAQ', text: KB });
 
-  const agent = store.insert('agents', {
+  const agent = ins('agents', {
     name: 'Ava', role: 'customer service agent for AutoCare Service Center',
     persona: 'Warm, concise and professional. Uses the customer\'s name when known. Never pushy.',
     instructions: [
@@ -52,7 +53,7 @@ function seedIfEmpty() {
     }],
   }, 'agent');
 
-  const lex = store.insert('lexicons', {
+  const lex = ins('lexicons', {
     name: 'AutoCare Services & Brands', description: 'Custom slots: SERVICE and CAR_BRAND',
     entries: [
       { keyphrase: 'Oil change', slot: 'SERVICE', synonyms: ['oil', 'oil change', 'thay dầu', 'thay nhớt'] },
@@ -66,7 +67,7 @@ function seedIfEmpty() {
   const N = (id, type, config, extra = {}) => ({ id, type, label: extra.label || id, config, ...extra });
 
   // ---- Sub-flow: Booking (slots, profile memory, rich media, code, goal, escalation) ----
-  const booking = store.insert('flows', {
+  const booking = ins('flows', {
     name: 'Booking', description: 'Books a service appointment. Pre-fills service/date from what the user already said, remembers name/email in the contact profile.',
     startNodeId: 'prefill', lexiconIds: [lex.id], intents: [], nlu: { mode: 'lexical', threshold: 0.4 },
     nodes: [
@@ -114,7 +115,7 @@ function seedIfEmpty() {
   }, 'flow');
 
   // ---- Main flow: intents + Lookup, knowledge answers, AI Agent, handover ----
-  const flow = store.insert('flows', {
+  const flow = ins('flows', {
     name: 'Main — AutoCare', description: 'Greets, routes by intent (NLU), books services via the Booking sub-flow, checks orders, answers FAQs from knowledge, AI Agent fallback, human handover.',
     startNodeId: 'start', lexiconIds: [lex.id], nlu: { mode: 'lexical', threshold: 0.4 },
     intents: [
@@ -128,7 +129,7 @@ function seedIfEmpty() {
       N('start', 'condition', { left: '{{context.greeted}}', op: 'exists', right: '' }, { label: 'Greeted already?', nextTrue: 'routeIntent', nextFalse: 'greet' }),
       N('greet', 'say', { text: "Hi! I'm Ava, the virtual assistant for AutoCare Service Center 🚗" }, { next: 'markGreeted' }),
       N('markGreeted', 'setContext', { key: 'greeted', value: 'true' }, { next: 'menu' }),
-      N('menu', 'question', { text: 'How can I help you today?', type: 'text', saveTo: 'request', quickReplies: ['Book a service', 'Check parts order', 'Ask a question', 'Talk to a human'] }, { label: 'Main menu', next: 'routeIntent' }),
+      N('menu', 'question', { text: 'How can I help you today?', type: 'text', saveTo: 'request', intentAttempt: true, quickReplies: ['Book a service', 'Check parts order', 'Ask a question', 'Talk to a human'] }, { label: 'Main menu', next: 'routeIntent' }),
       N('routeIntent', 'lookup', { value: '{{input.intent}}', cases: [
         { value: 'book_service', next: 'runBooking' }, { value: 'order_status', next: 'askOrder' }, { value: 'talk_to_human', next: 'handover' },
         { value: 'ask_question', next: 'agentIntro' }, { value: 'goodbye', next: 'bye' },
@@ -147,10 +148,45 @@ function seedIfEmpty() {
     ],
   }, 'flow');
 
-  store.insert('endpoints', { name: 'Website Webchat', channel: 'webchat', target: { type: 'flow', id: flow.id }, enabled: true, config: { title: 'AutoCare Assistant', color: '#2563eb', greeting: 'Hi! Ask me anything about your car service.', startMessage: 'hi' } }, 'ep');
-  store.insert('endpoints', { name: 'REST API — Ava', channel: 'rest', target: { type: 'agent', id: agent.id }, enabled: true, config: {} }, 'ep');
+  const web = ins('endpoints', { name: 'Website Webchat', channel: 'webchat', target: { type: 'flow', id: flow.id }, enabled: true, config: { title: 'AutoCare Assistant', color: '#2563eb', greeting: 'Hi! Ask me anything about your car service.', startMessage: 'hi' } }, 'ep');
+  ins('endpoints', { name: 'REST API — Ava', channel: 'rest', target: { type: 'agent', id: agent.id }, enabled: true, config: {} }, 'ep');
+
+  // Regression tests for the Simulator
+  const webTarget = { type: 'endpoint', id: web.id };
+  ins('simulations', { name: 'Booking — happy path', type: 'script', target: webTarget, steps: [
+    { user: 'hi', expect: { contains: 'How can I help' } },
+    { user: 'I want to book an appointment', expect: { intent: 'book_service', contains: 'first name' } },
+    { user: 'Linh', expect: { contains: 'Which car' } },
+    { user: 'Mazda CX-5 2023', expect: { richMedia: 'gallery' } },
+    { user: 'Tire rotation', expect: { richMedia: 'datePicker' } },
+    { user: 'tomorrow', expect: { contains: 'email' } },
+    { user: 'linh@example.com', expect: { contains: 'Tire rotation for your Mazda CX-5 2023' } },
+    { user: 'yes', expect: { regex: 'APT-\\d+', richMedia: 'buttons' } },
+  ] }, 'sim');
+  ins('simulations', { name: 'FAQ answered from knowledge', type: 'script', target: webTarget, steps: [
+    { user: 'hi', expect: {} },
+    { user: 'what is your cancellation policy', expect: { contains: '24 hours' } },
+    { user: 'do you have courtesy cars', expect: { contains: 'Courtesy cars' } },
+  ] }, 'sim');
+  ins('simulations', { name: 'Escalates after 3 wrong answers', type: 'script', target: webTarget, steps: [
+    { user: 'hi', expect: {} },
+    { user: 'Book a service', expect: { contains: 'first name' } },
+    { user: 'Nam', expect: {} }, { user: 'Kia Morning', expect: { richMedia: 'gallery' } },
+    { user: 'banana', expect: { contains: 'pick one' } }, { user: 'apple', expect: { contains: 'pick one' } },
+    { user: 'cherry', expect: { status: 'handover' } },
+  ] }, 'sim');
+  ins('simulations', { name: 'Persona: impatient customer wants brakes checked', type: 'persona', target: webTarget, maxTurns: 8,
+    persona: 'Busy, slightly impatient car owner, writes short messages, drives a Ford Ranger.',
+    mission: 'Book a brake inspection for this Saturday and get a confirmation number.',
+    successCriteria: 'The bot confirmed a booking and gave a confirmation number (APT-…).', llmAgentId: agent.id }, 'sim');
   store.flush();
+}
+
+function seedIfEmpty() {
+  if (!store.isEmpty() || process.env.SKIP_SEED) return;
+  const p = store.insert('projects', { name: 'AutoCare Demo', description: 'Automotive service center assistant' }, 'proj');
+  seedDemo(p.id);
   console.log('Seeded demo project (AutoCare).');
 }
 
-module.exports = { seedIfEmpty };
+module.exports = { seedIfEmpty, seedDemo };

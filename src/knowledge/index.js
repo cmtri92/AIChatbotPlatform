@@ -1,6 +1,7 @@
 // Knowledge AI: chunking + BM25 lexical retrieval over knowledge stores.
 // Upgrade path: replace search() with embeddings + a vector DB (pgvector, Qdrant…).
 const store = require('../store');
+const { R } = require('../engine/resolver');
 
 const STOP = new Set('a an and are as at be by for from has have how i in is it its of on or that the this to was what when where which who why will with you your can do does my me we our'.split(' '));
 const tokenize = (s) => String(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w));
@@ -39,7 +40,8 @@ function htmlToText(html) {
 
 function addSource(storeId, { title, text, url, type = 'text' }) {
   const chunks = chunkText(text).map((t, i) => ({ i, text: t }));
-  return store.insert('knowledgeSources', { storeId, title: title || url || 'Untitled', url: url || null, type, chunks, chars: text.length }, 'src');
+  const projectId = store.get('knowledgeStores', storeId)?.projectId;
+  return store.insert('knowledgeSources', { projectId, storeId, title: title || url || 'Untitled', url: url || null, type, chunks, chars: text.length }, 'src');
 }
 
 async function addUrlSource(storeId, url, title) {
@@ -54,7 +56,7 @@ async function addUrlSource(storeId, url, title) {
 function search(storeIds, query, k = 3) {
   const ids = new Set(storeIds || []);
   const docs = [];
-  for (const s of store.list('knowledgeSources', (x) => ids.has(x.storeId))) {
+  for (const s of R().list('knowledgeSources', (x) => ids.has(x.storeId))) {
     for (const c of s.chunks || []) docs.push({ source: s.title, sourceId: s.id, url: s.url, text: c.text, toks: tokenize(c.text) });
   }
   if (!docs.length) return [];
@@ -76,11 +78,17 @@ function search(storeIds, query, k = 3) {
 
 // Extractive answer: the sentences of `text` that best match `query` (used by the mock LLM).
 function bestSentences(text, query, n = 2) {
-  const q = new Set(tokenize(query));
+  // prefix matching (first 5 chars) so "cancellation" matches "cancelled"; short heading lines rank lower
+  const pre = (w) => w.slice(0, 5);
+  const q = new Set(tokenize(query).map(pre));
   const sents = String(text).split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter((s) => s.length > 3);
-  const scored = sents.map((s, i) => ({ s, i, score: tokenize(s).filter((t) => q.has(t)).length })).filter((x) => x.score > 0);
+  const scored = sents.map((s, i) => {
+    const toks = tokenize(s);
+    const hits = new Set(toks.map(pre).filter((t) => q.has(t))).size;
+    return { s, i, score: hits * (toks.length < 5 ? 0.4 : 1) };
+  }).filter((x) => x.score > 0);
   if (!scored.length) return sents.slice(0, n).join(' ');
-  return scored.sort((a, b) => b.score - a.score).slice(0, n).sort((a, b) => a.i - b.i).map((x) => x.s).join(' ');
+  return scored.sort((a, b) => b.score - a.score || a.i - b.i).slice(0, n).sort((a, b) => a.i - b.i).map((x) => x.s).join(' ');
 }
 
 module.exports = { addSource, addUrlSource, search, chunkText, htmlToText, bestSentences, tokenize };
