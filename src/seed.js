@@ -52,43 +52,97 @@ function seedIfEmpty() {
     }],
   }, 'agent');
 
+  const lex = store.insert('lexicons', {
+    name: 'AutoCare Services & Brands', description: 'Custom slots: SERVICE and CAR_BRAND',
+    entries: [
+      { keyphrase: 'Oil change', slot: 'SERVICE', synonyms: ['oil', 'oil change', 'thay dầu', 'thay nhớt'] },
+      { keyphrase: 'Tire rotation', slot: 'SERVICE', synonyms: ['tire', 'tires', 'tyre', 'tyres', 'tire rotation', 'lốp'] },
+      { keyphrase: 'Brake inspection', slot: 'SERVICE', synonyms: ['brake', 'brakes', 'brake check', 'phanh'] },
+      { keyphrase: 'General maintenance', slot: 'SERVICE', synonyms: ['maintenance', 'check-up', 'checkup', 'inspection', 'bảo dưỡng'] },
+      ...['Toyota', 'Honda', 'Ford', 'Hyundai', 'Kia', 'Mazda', 'VinFast', 'Mercedes', 'BMW', 'Mitsubishi'].map((b) => ({ keyphrase: b, slot: 'CAR_BRAND', synonyms: [] })),
+    ],
+  }, 'lex');
+
   const N = (id, type, config, extra = {}) => ({ id, type, label: extra.label || id, config, ...extra });
-  const flow = store.insert('flows', {
-    name: 'Main — AutoCare', description: 'Greets, routes by intent, books services, checks orders, answers FAQs via AI Agent, hands over to humans.',
-    startNodeId: 'start',
+
+  // ---- Sub-flow: Booking (slots, profile memory, rich media, code, goal, escalation) ----
+  const booking = store.insert('flows', {
+    name: 'Booking', description: 'Books a service appointment. Pre-fills service/date from what the user already said, remembers name/email in the contact profile.',
+    startNodeId: 'prefill', lexiconIds: [lex.id], intents: [], nlu: { mode: 'lexical', threshold: 0.4 },
     nodes: [
-      N('start', 'condition', { left: '{{context.greeted}}', op: 'exists', right: '' }, { nextTrue: 'route', nextFalse: 'greet' }),
+      N('prefill', 'code', { code: [
+        '// Pre-fill from the message that started the booking, e.g. "book an oil change tomorrow"',
+        'context.serviceType = input.slots.SERVICE ? input.slots.SERVICE[0] : null;',
+        'context.date = input.slots.DATE ? input.slots.DATE[0].start : null;',
+        'context.vehicle = input.slots.CAR_BRAND ? input.slots.CAR_BRAND[0] : (profile.vehicle || null);',
+      ].join('\n') }, { label: 'Pre-fill slots', next: 'knowName' }),
+      N('knowName', 'condition', { left: '{{profile.firstName}}', op: 'exists', right: '' }, { label: 'Known customer?', nextTrue: 'welcomeBack', nextFalse: 'askName' }),
+      N('welcomeBack', 'say', { text: 'Welcome back, {{profile.firstName}}! Let\'s get your service booked.' }, { next: 'hasVehicle' }),
+      N('askName', 'question', { text: "Great — let's book your service. What's your first name?", type: 'text', saveTo: 'customerName', profileField: 'firstName' }, { label: 'Ask name', next: 'hasVehicle' }),
+      N('hasVehicle', 'condition', { left: '{{context.vehicle}}', op: 'exists', right: '' }, { nextTrue: 'hasService', nextFalse: 'askVehicle' }),
+      N('askVehicle', 'question', { text: 'Which car is it? (brand, model, year)', type: 'text', saveTo: 'vehicle', profileField: 'vehicle' }, { label: 'Ask vehicle', next: 'hasService' }),
+      N('hasService', 'condition', { left: '{{context.serviceType}}', op: 'exists', right: '' }, { nextTrue: 'hasDate', nextFalse: 'askService' }),
+      N('askService', 'question', {
+        text: 'Which service do you need?', type: 'slot', slot: 'SERVICE', saveTo: 'serviceType', maxAttempts: 3,
+        reprompt: 'Please pick one of the services below.',
+        richMedia: { type: 'gallery', items: [
+          { title: '🛢️ Oil change', subtitle: 'From $49 · 45 min', buttons: [{ title: 'Choose', type: 'postback', payload: 'Oil change' }] },
+          { title: '🛞 Tire rotation', subtitle: '$25 · 30 min', buttons: [{ title: 'Choose', type: 'postback', payload: 'Tire rotation' }] },
+          { title: '🛑 Brake inspection', subtitle: 'Free with any service', buttons: [{ title: 'Choose', type: 'postback', payload: 'Brake inspection' }] },
+          { title: '🔧 General maintenance', subtitle: 'Full check-up', buttons: [{ title: 'Choose', type: 'postback', payload: 'General maintenance' }] },
+        ] },
+      }, { label: 'Ask service (slot)', next: 'hasDate', nextEscalation: 'escalate' }),
+      N('hasDate', 'condition', { left: '{{context.date}}', op: 'exists', right: '' }, { nextTrue: 'hasEmail', nextFalse: 'askDate' }),
+      N('askDate', 'question', {
+        text: 'Which day works for you?', type: 'date', saveTo: 'date', maxAttempts: 3,
+        reprompt: 'Please give me a date — e.g. "tomorrow", "next friday" or 20/12.',
+        richMedia: { type: 'datePicker', text: 'Which day works for you?', buttonText: 'Pick a date' },
+        quickReplies: ['Tomorrow', 'Next Monday'],
+      }, { label: 'Ask date', next: 'hasEmail', nextEscalation: 'escalate' }),
+      N('hasEmail', 'condition', { left: '{{profile.email}}', op: 'exists', right: '' }, { nextTrue: 'confirm', nextFalse: 'askEmail' }),
+      N('askEmail', 'question', { text: 'What email should I send the confirmation to?', type: 'email', profileField: 'email', maxAttempts: 3, reprompt: "That doesn't look like a valid email — could you check it?" }, { label: 'Ask email', next: 'confirm', nextEscalation: 'escalate' }),
+      N('confirm', 'question', { text: 'Please confirm: {{context.serviceType}} for your {{context.vehicle}} on {{context.date}}. I\'ll send the details to {{profile.email}}. Shall I book it?', type: 'yesNo', saveTo: 'confirmed', quickReplies: ['Yes', 'No'], reprompt: 'Please answer yes or no.' }, { label: 'Confirm', next: 'checkConfirm' }),
+      N('checkConfirm', 'condition', { left: '{{context.confirmed}}', op: '==', right: 'true' }, { nextTrue: 'book', nextFalse: 'cancelled' }),
+      N('book', 'http', { method: 'POST', url: '{{system.baseUrl}}/mock/appointments', saveTo: 'appointment', body: '{"name":"{{profile.firstName}}","vehicle":"{{context.vehicle}}","service":"{{context.serviceType}}","date":"{{context.date}}","email":"{{profile.email}}"}' }, { label: 'Create appointment (API)', next: 'booked', nextError: 'bookFail' }),
+      N('booked', 'say', { text: '', richMedia: { type: 'buttons', text: "You're booked ✅ Confirmation number: {{context.appointment.id}}. We've emailed {{profile.email}}.", buttons: [{ title: '📍 Get directions', type: 'url', url: 'https://maps.google.com/?q=Nguyen+Hue+Boulevard' }, { title: '📞 Call us', type: 'phone', payload: '+84000000000' }] } }, { next: 'goalBooked' }),
+      N('goalBooked', 'goal', { name: 'appointment_booked' }, { label: 'Goal: booked', next: 'rememberBooking' }),
+      N('rememberBooking', 'updateProfile', { field: 'lastAppointment', value: '{{context.appointment.id}}' }, { label: 'Remember booking' }),
+      N('cancelled', 'say', { text: "No problem — I haven't booked anything." }),
+      N('bookFail', 'say', { text: "Sorry, our booking system isn't responding right now." }, { next: 'escalate' }),
+      N('escalate', 'handover', { text: 'Let me get one of our service advisors to help you with the booking.', queue: 'service-advisors', summary: 'Booking help: {{context.serviceType}} / {{context.vehicle}} / {{context.date}}' }, { label: 'Escalate to advisor' }),
+    ],
+  }, 'flow');
+
+  // ---- Main flow: intents + Lookup, knowledge answers, AI Agent, handover ----
+  const flow = store.insert('flows', {
+    name: 'Main — AutoCare', description: 'Greets, routes by intent (NLU), books services via the Booking sub-flow, checks orders, answers FAQs from knowledge, AI Agent fallback, human handover.',
+    startNodeId: 'start', lexiconIds: [lex.id], nlu: { mode: 'lexical', threshold: 0.4 },
+    intents: [
+      { name: 'book_service', examples: ['book a service', 'I want to book an appointment', 'schedule maintenance for my car', 'I need an oil change', 'can I bring my car in', 'make a booking', 'đặt lịch bảo dưỡng'] },
+      { name: 'order_status', examples: ['check parts order', 'where is my order', 'track my order', 'order status'] },
+      { name: 'talk_to_human', examples: ['talk to a human', 'I want to speak to an agent', 'real person please', 'customer service representative', 'gặp nhân viên'] },
+      { name: 'ask_question', examples: ['ask a question', 'I have a question'] },
+      { name: 'goodbye', examples: ['bye', 'goodbye', "thanks, that's all", 'see you later'] },
+    ],
+    nodes: [
+      N('start', 'condition', { left: '{{context.greeted}}', op: 'exists', right: '' }, { label: 'Greeted already?', nextTrue: 'routeIntent', nextFalse: 'greet' }),
       N('greet', 'say', { text: "Hi! I'm Ava, the virtual assistant for AutoCare Service Center 🚗" }, { next: 'markGreeted' }),
       N('markGreeted', 'setContext', { key: 'greeted', value: 'true' }, { next: 'menu' }),
-      N('menu', 'question', { text: 'How can I help you today?', saveTo: 'request', validation: 'text', quickReplies: ['Book a service', 'Check parts order', 'Ask a question', 'Talk to a human'] }, { next: 'route' }),
-      N('route', 'llmRouter', {
-        agentId: agent.id,
-        routes: [
-          { label: 'book_service', examples: 'book appointment schedule service oil change maintenance repair', next: 'askName' },
-          { label: 'order_status', examples: 'order parts status track delivery', next: 'askOrder' },
-          { label: 'human', examples: 'human agent person representative talk', next: 'handover' },
-          { label: 'question', examples: 'ask question', next: 'agentIntro' },
-        ],
-        fallback: 'agentDirect',
-      }),
-      N('askName', 'question', { text: "Great — let's book your service. What's your name?", saveTo: 'customerName' }, { next: 'askVehicle' }),
-      N('askVehicle', 'question', { text: 'Thanks {{context.customerName}}! Which vehicle is it? (make, model, year)', saveTo: 'vehicle' }, { next: 'askService' }),
-      N('askService', 'question', { text: 'What service do you need?', saveTo: 'serviceType', quickReplies: ['Oil change', 'Tire rotation', 'Brake inspection', 'General maintenance'] }, { next: 'askDate' }),
-      N('askDate', 'question', { text: 'Which date works for you? (YYYY-MM-DD)', saveTo: 'date', validation: 'regex', pattern: '^\\d{4}-\\d{2}-\\d{2}$', reprompt: 'Please enter the date as YYYY-MM-DD, for example 2026-12-20.' }, { next: 'askEmail' }),
-      N('askEmail', 'question', { text: 'And your email for the confirmation?', saveTo: 'email', validation: 'email', reprompt: "That doesn't look like a valid email — could you check it?" }, { next: 'confirm' }),
-      N('confirm', 'question', { text: 'Please confirm: {{context.serviceType}} for {{context.vehicle}} on {{context.date}}. Shall I book it?', saveTo: 'confirmed', validation: 'yesno', quickReplies: ['Yes', 'No'], reprompt: 'Please answer yes or no.' }, { next: 'checkConfirm' }),
-      N('checkConfirm', 'condition', { left: '{{context.confirmed}}', op: '==', right: 'true' }, { nextTrue: 'book', nextFalse: 'cancelled' }),
-      N('book', 'http', { method: 'POST', url: '{{system.baseUrl}}/mock/appointments', saveTo: 'appointment', body: '{"name":"{{context.customerName}}","vehicle":"{{context.vehicle}}","service":"{{context.serviceType}}","date":"{{context.date}}","email":"{{context.email}}"}' }, { next: 'booked', nextError: 'bookFail' }),
-      N('booked', 'say', { text: "You're booked ✅ Confirmation number: {{context.appointment.id}}. We've sent the details to {{context.email}}." }, { next: 'anythingElse' }),
-      N('bookFail', 'say', { text: "Sorry, our booking system isn't responding right now." }, { next: 'handover' }),
-      N('cancelled', 'say', { text: "No problem — I haven't booked anything." }, { next: 'anythingElse' }),
-      N('askOrder', 'question', { text: "What's your parts order number?", saveTo: 'orderNumber', validation: 'regex', pattern: '^\\d{4,}$', reprompt: 'Order numbers are at least 4 digits — please try again.' }, { next: 'getOrder' }),
-      N('getOrder', 'http', { method: 'GET', url: '{{system.baseUrl}}/mock/orders/{{context.orderNumber}}', saveTo: 'order' }, { next: 'orderStatus', nextError: 'orderNotFound' }),
+      N('menu', 'question', { text: 'How can I help you today?', type: 'text', saveTo: 'request', quickReplies: ['Book a service', 'Check parts order', 'Ask a question', 'Talk to a human'] }, { label: 'Main menu', next: 'routeIntent' }),
+      N('routeIntent', 'lookup', { value: '{{input.intent}}', cases: [
+        { value: 'book_service', next: 'runBooking' }, { value: 'order_status', next: 'askOrder' }, { value: 'talk_to_human', next: 'handover' },
+        { value: 'ask_question', next: 'agentIntro' }, { value: 'goodbye', next: 'bye' },
+      ], default: 'faq' }, { label: 'Route by intent' }),
+      N('runBooking', 'executeFlow', { flowId: booking.id }, { label: 'Execute Flow: Booking', next: 'anythingElse' }),
+      N('askOrder', 'question', { text: "What's your parts order number?", type: 'regex', pattern: '\\d{4,}', saveTo: 'orderNumber', reprompt: 'Order numbers are at least 4 digits — please try again.', maxAttempts: 3 }, { next: 'getOrder', nextEscalation: 'handover' }),
+      N('getOrder', 'http', { method: 'GET', url: '{{system.baseUrl}}/mock/orders/{{context.orderNumber}}', saveTo: 'order' }, { label: 'Order API', next: 'orderStatus', nextError: 'orderNotFound' }),
       N('orderStatus', 'say', { text: 'Order {{context.order.id}} is currently: {{context.order.status}} (ETA {{context.order.eta}}).' }, { next: 'anythingElse' }),
       N('orderNotFound', 'say', { text: "I couldn't find that order number." }, { next: 'anythingElse' }),
-      N('agentIntro', 'aiAgent', { agentId: agent.id, intro: 'Sure — what would you like to know?' }, { next: 'anythingElse' }),
-      N('agentDirect', 'aiAgent', { agentId: agent.id, useInput: true }, { next: 'anythingElse' }),
+      N('faq', 'searchExtract', { storeIds: [ks.id], mode: 'extractOutput', agentId: agent.id, topK: 3 }, { label: 'Knowledge answer', next: 'anythingElse', nextNotFound: 'agentDirect' }),
+      N('agentIntro', 'aiAgent', { agentId: agent.id, intro: 'Sure — what would you like to know?' }, { label: 'AI Agent (wait)', next: 'anythingElse' }),
+      N('agentDirect', 'aiAgent', { agentId: agent.id, useInput: true }, { label: 'AI Agent (use input)', next: 'anythingElse' }),
       N('handover', 'handover', { text: "I'm connecting you with one of our service advisors. Please hold on…", queue: 'service-advisors', summary: 'Request: {{context.request}}' }),
+      N('bye', 'end', { text: 'Thanks for chatting with AutoCare — have a great day! 👋' }),
       N('anythingElse', 'end', { text: 'Anything else I can help with?', quickReplies: ['Book a service', 'Ask a question', 'Talk to a human'] }),
     ],
   }, 'flow');

@@ -10,24 +10,32 @@ A self-hosted platform, similar in spirit to Cognigy, for **building, deploying 
 |---|---|
 | **AI Agents** | Persona, role and job instructions. Agentic tool-calling loop (multi-step). Custom HTTP tools. Built-in tools: `knowledge_search`, `update_context`, `handover_to_human`, `exit_agent`. Guardrails (blocked phrases). Per-agent conversation memory. |
 | **LLM gateway** | OpenAI, Azure OpenAI, any OpenAI-compatible server (vLLM, LiteLLM, Ollama, Groq…), Anthropic Claude, plus an offline **mock** provider so everything runs without API keys. |
-| **Flows** | Visual graph + node editor. Node types: `say`, `question` (with validation: text/email/number/yes-no/regex and re-prompts), `condition`, `setContext`, `http`, `llmRouter` (LLM intent routing), `aiAgent` (hand control to an AI Agent until it exits), `handover`, `end`. Quick replies. `{{context.x}}` templating. |
+| **Flows** | Cognigy-style vertical flow chart with "+" insertion and a node editor panel. 18 node types (see [Node reference](#node-reference)): Say with rich media, Question (12 answer types with re-prompts and escalation), If, Lookup, Go To, Execute Flow (sub-flows), Code (JavaScript), Add to Context, Update Profile, Goal, HTTP Request, AI Agent, LLM Prompt, AI Router, Search Extract Output, Sleep, Handover, End. |
+| **NLU** | Per-flow **intents** with example sentences (lexical or LLM classifier, with a test bench). **Lexicons** for custom slots (keyphrases and synonyms). **System slots:** DATE (understands "tomorrow", "next friday", 20/12, "ngày mai"), TIME, NUMBER, EMAIL, PHONE, URL. Available as `{{input.intent}}` and `{{input.slots.X}}`. |
+| **Contact Profiles** | Persistent memory per user across conversations (`{{profile.x}}`). Filled by Question nodes or Update Profile nodes, visible to AI Agents, and editable or erasable in the console. |
 | **Knowledge AI** | Knowledge stores. Ingest text, files or web URLs. Paragraph-aware chunking and BM25 retrieval (RAG), with a retrieval test bench. |
-| **Endpoints (channels)** | **Webchat** (embeddable widget with realtime SSE, quick replies and session persistence), **REST**, **generic webhook** (sync or async callback), **Telegram**, **WhatsApp Cloud API**. |
+| **Endpoints (channels)** | **Webchat**: embeddable widget with realtime updates, quick replies, buttons, galleries, lists, images, a date picker, knowledge sources and session persistence. Also **REST**, **generic webhook** (sync or async callback), **Telegram** and **WhatsApp Cloud API**. Rich messages fall back to text on text-only channels. |
 | **Live Inbox** | Human handover, realtime agent inbox, accept, reply, return to bot, close. Agent replies are delivered back on the original channel. |
-| **Manage** | Dashboard (conversations, containment rate, handovers, channels, intents), conversation transcripts with context and execution trace, snapshots (version and roll back), project export/import, playground with live trace. |
+| **Manage** | Dashboard (conversations, containment rate, handovers, channels, top intents, **goals reached**, profiles). Transcripts with the detected intent and slots per message, plus context and execution trace. Snapshots (version and roll back), project export/import, and a playground with live NLU and trace. |
 
 ## Quick start
 
 ```bash
 npm install
 npm start            # http://localhost:3000  (console token: admin)
-npm test             # 20 end-to-end checks with the mock LLM
+npm test             # 30 end-to-end checks with the mock LLM
 ```
 
 - **Console:** http://localhost:3000. Sign in with `ADMIN_TOKEN` (default `admin`).
 - **Webchat demo site:** http://localhost:3000/webchat/demo.html
 
-On first start, a demo project is seeded: **AutoCare Service Center**. It includes the AI Agent *Ava*, a knowledge base, a main flow (greeting, intent routing, service booking via HTTP, parts-order lookup, FAQ answers from the AI Agent, and human handover), a webchat endpoint and a REST endpoint.
+On first start, a demo project is seeded: **AutoCare Service Center**. It includes:
+
+- a **Main** flow that routes by intent (Lookup) to booking, order status, knowledge answers with sources, the AI Agent *Ava*, and human handover;
+- a **Booking** sub-flow that pre-fills the service, date and car from the first message using slots and a Code node, remembers returning customers in their contact profile, shows a service gallery and a date picker, books through an HTTP API, records the `appointment_booked` goal, and escalates to a human after 3 invalid answers;
+- a lexicon, a knowledge base, a webchat endpoint and a REST endpoint.
+
+Try it: *"I need an oil change tomorrow"*. Then come back later as the same user and notice that it remembers you.
 
 ### Use a real LLM
 
@@ -99,15 +107,39 @@ public/webchat/          Embeddable widget + demo page
 test/smoke.js            End-to-end tests
 ```
 
+## Node reference
+
+The design is modelled on Cognigy.AI. Every text field supports `{{templates}}`.
+
+| Group | Node | What it does | Exits |
+|---|---|---|---|
+| Basic | **Say** | Sends text, quick replies and rich media (`buttons`, `gallery`, `list`, `image`, `datePicker`) | next |
+| | **Question** | Asks and waits. Types: `text`, `yesNo`, `number`, `date`, `time`, `email`, `phone`, `url`, `slot`, `intent`, `regex`, `llm` (LLM entity extraction). Stores the answer in context and/or the contact profile, re-prompts invalid answers, and can escalate after N attempts | next, escalate |
+| | **End** | Closing message. By default the next message starts in the endpoint's main flow again | — |
+| | **Sleep** | Pause (max 5 s) | next |
+| Logic | **If** | Compares values (`==`, `!=`, `>`, `<`, `contains`, `exists`, `empty`, `matches` …) | then, else |
+| | **Lookup** | Switch on a value, usually `{{input.intent}}`, with one exit per case | cases, default |
+| | **Go To** | Jumps to another flow or node, then continues or waits for input | — |
+| | **Execute Flow** | Runs another flow as a sub-flow, then returns here | next |
+| | **Code** | Async JavaScript with `input`, `context`, `profile`, `actions.output()`, `actions.setNext()` and `actions.log()` | next, error |
+| Data | **Add to Context** | Sets, appends to or removes a context value | next |
+| | **Update Profile** | Writes a contact-profile field | next |
+| | **Goal** | Records a business goal for analytics (counted once per conversation) | next |
+| Services | **HTTP Request** | Calls an API and stores the response in context | next, error |
+| AI | **AI Agent** | Gives control to an AI Agent (tools, knowledge, memory) until it calls `exit_agent` | next |
+| | **LLM Prompt** | Free-form prompt. Sends the result to the user and/or stores it (optionally as parsed JSON) | next, error |
+| | **AI Router** | LLM-based routing between labelled routes | routes, fallback |
+| | **Search Extract Output** | Knowledge search. Modes: `search` (store hits), `extract` (store the answer) or `extractOutput` (answer the user with sources) | next, not found |
+| Handover | **Handover to Agent** | Moves the conversation to the Live Inbox with a case summary | — |
+
 ### Template variables
 
-The following can be used in flow texts, HTTP nodes and tools:
-
-- `{{context.*}}`: the conversation context (answers, API results)
-- `{{input.text}}`: the current user message
-- `{{user.id}}` and `{{conversation.id}}` / `{{conversation.channel}}`
-- `{{system.baseUrl}}` and `{{system.now}}`
-- `{{args.*}}`: tool arguments (in agent tools only)
+- `{{input.text}}`, `{{input.intent}}`, `{{input.intentScore}}`, `{{input.slots.DATE[0].start}}`, `{{input.slots.SERVICE[0]}}`, `{{input.result}}` (the last validated question answer)
+- `{{context.*}}`: conversation memory (answers, API results)
+- `{{profile.*}}`: the contact profile, kept across conversations
+- `{{user.id}}`, `{{conversation.id}}`, `{{conversation.channel}}`
+- `{{system.baseUrl}}`, `{{system.now}}`
+- `{{args.*}}`: tool arguments (in AI Agent tools only)
 
 ## Management API
 
@@ -116,6 +148,7 @@ All routes are under `/api` and need `Authorization: Bearer $ADMIN_TOKEN`. Use t
 `agents`, `flows`, `endpoints` and `knowledgeStores` support standard CRUD (`GET/POST /x`, `GET/PUT/DELETE /x/:id`). Other routes:
 
 - `POST /knowledgeStores/:id/sources` `{title, text | url}` and `POST /knowledgeStores/:id/search`
+- `lexicons` CRUD, `POST /flows/:id/nlu` `{text}` (test intents and slots), and `GET/PUT/DELETE /profiles/:id`
 - `GET /conversations?status=&channel=&q=`, plus `POST /conversations/:id/{reply|takeover|release|close}`
 - `POST /playground` `{target:{type,id}, sessionId, text}`
 - `GET /analytics?days=14`

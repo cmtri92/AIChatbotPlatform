@@ -7,10 +7,10 @@ const crypto = require('crypto');
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, '..', 'data', 'db.json');
 const COLLECTIONS = [
   'agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources',
-  'conversations', 'snapshots',
+  'conversations', 'snapshots', 'lexicons', 'profiles',
 ];
 // Collections that make up a "project" (used by snapshots / export)
-const PROJECT_COLLECTIONS = ['agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources'];
+const PROJECT_COLLECTIONS = ['agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources', 'lexicons'];
 
 let db = {};
 let timer = null;

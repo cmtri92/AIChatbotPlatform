@@ -2,7 +2,8 @@
 // or to the live-agent inbox, records transcripts and publishes events.
 const store = require('../store');
 const { bus } = require('../bus');
-const { runFlow } = require('./flowEngine');
+const { runFlowTurn } = require('./flowEngine');
+const profiles = require('./profiles');
 const { runAgent } = require('./agentRunner');
 
 const MAX_MESSAGES = 1000;
@@ -17,6 +18,10 @@ function findOrCreate({ endpoint, channel, externalId, userId, profile }) {
       messages: [], trace: [], handover: null, rating: null,
     }, 'conv');
     bus.emit('conversation', { type: 'created', conversation: summary(conv) });
+  }
+  if (!conv.profileId || !store.get('profiles', conv.profileId)) {
+    const p = profiles.getOrCreate({ userId: conv.userId, channel: conv.channel, defaults: profile });
+    if (p) { conv.profileId = p.id; p.conversations = (p.conversations || 0) + 1; store.touch(p); }
   }
   return conv;
 }
@@ -34,7 +39,7 @@ function summary(c) {
   const last = c.messages[c.messages.length - 1];
   return {
     id: c.id, endpointId: c.endpointId, channel: c.channel, userId: c.userId, status: c.status,
-    target: c.target, handover: c.handover, messageCount: c.messages.length,
+    target: c.target, handover: c.handover, messageCount: c.messages.length, goals: (c.goals || []).map((g) => g.name), profileId: c.profileId,
     lastMessage: last ? { role: last.role, text: last.text, ts: last.ts } : null, createdAt: c.createdAt, updatedAt: c.updatedAt,
   };
 }
@@ -50,9 +55,7 @@ function startHandover(conv, control = {}) {
 async function runBot(conv, input) {
   const target = conv.target || {};
   if (target.type === 'flow') {
-    const flow = store.get('flows', target.id);
-    if (!flow) throw new Error('Flow not found');
-    const r = await runFlow({ flow, conversation: conv, input });
+    const r = await runFlowTurn({ conversation: conv, rootFlowId: target.id, input });
     return { outputs: r.outputs, control: r.control, trace: r.trace };
   }
   if (target.type === 'agent') {
@@ -73,7 +76,7 @@ async function handleInbound({ endpoint, externalId, userId, text, data, profile
   // keep target in sync with endpoint config for new turns
   conv.target = endpoint.target;
   if (conv.status === 'closed') { conv.status = 'bot'; conv.state = {}; conv.handover = null; }
-  addMessage(conv, { role: 'user', text: String(text || ''), data: data || undefined });
+  const userMsg = addMessage(conv, { role: 'user', text: String(text || ''), data: data || undefined });
 
   if (conv.status === 'handover' || conv.status === 'human') {
     bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
@@ -83,6 +86,8 @@ async function handleInbound({ endpoint, externalId, userId, text, data, profile
   const outputs = [];
   try {
     const r = await runBot(conv, { text: String(text || ''), data });
+    if (conv.lastInput) userMsg.nlu = { intent: conv.lastInput.intent, score: conv.lastInput.intentScore, slots: Object.keys(conv.lastInput.slots || {}) };
+    conv.lastInput = null;
     for (const o of r.outputs) { addMessage(conv, { role: 'bot', text: o.text, data: o.data }); outputs.push(o); }
     if (r.trace?.length) { conv.trace.push({ ts: store.now(), steps: r.trace }); if (conv.trace.length > 100) conv.trace.splice(0, conv.trace.length - 100); }
     if (r.control?.type === 'handover') startHandover(conv, r.control);

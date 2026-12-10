@@ -4,7 +4,8 @@ const store = require('../store');
 const knowledge = require('../knowledge');
 const llm = require('../llm');
 const { bus, openSSE } = require('../bus');
-const { NODE_TYPES } = require('../engine/flowEngine');
+const { NODE_TYPES, QUESTION_TYPES } = require('../engine/flowEngine');
+const nlu = require('../nlu');
 const { CHANNELS } = require('../channels');
 const conversations = require('../engine/conversation');
 
@@ -23,7 +24,7 @@ const wrap = (fn) => (req, res) => Promise.resolve().then(() => fn(req, res)).ca
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 const need = (cond, msg) => { if (!cond) throw new Error(msg); };
 
-router.get('/meta', (req, res) => res.json({ providers: llm.PROVIDERS, defaultModels: llm.DEFAULT_MODEL, nodeTypes: NODE_TYPES, channels: CHANNELS, defaultProvider: process.env.DEFAULT_LLM_PROVIDER || 'mock', publicUrl: process.env.PUBLIC_URL || '' }));
+router.get('/meta', (req, res) => res.json({ providers: llm.PROVIDERS, defaultModels: llm.DEFAULT_MODEL, nodeTypes: NODE_TYPES, questionTypes: QUESTION_TYPES, systemSlots: ['DATE', 'TIME', 'NUMBER', 'EMAIL', 'PHONE', 'URL'], channels: CHANNELS, defaultProvider: process.env.DEFAULT_LLM_PROVIDER || 'mock', publicUrl: process.env.PUBLIC_URL || '' }));
 
 // ---- generic CRUD factory ----
 function crud(col, prefix, fields, validateFn) {
@@ -43,15 +44,37 @@ crud('agents', 'agent', ['name', 'role', 'persona', 'instructions', 'llm', 'tool
   if (d.llm?.provider) need(llm.PROVIDERS.includes(d.llm.provider), `provider must be one of ${llm.PROVIDERS.join(', ')}`);
   if (d.tools) need(Array.isArray(d.tools), 'tools must be an array');
 });
-crud('flows', 'flow', ['name', 'description', 'startNodeId', 'nodes'], (d, isNew) => {
+crud('flows', 'flow', ['name', 'description', 'startNodeId', 'nodes', 'intents', 'lexiconIds', 'nlu'], (d, isNew) => {
   if (isNew) need(d.name, 'name is required');
   if (d.nodes) {
     need(Array.isArray(d.nodes), 'nodes must be an array');
     const ids = new Set();
     for (const n of d.nodes) { need(n.id && !ids.has(n.id), `duplicate or missing node id ${n.id}`); ids.add(n.id); need(NODE_TYPES.includes(n.type), `unknown node type ${n.type}`); }
   }
+  if (d.intents) need(Array.isArray(d.intents) && d.intents.every((i) => i && i.name), 'intents must be an array of {name, examples[]}');
   d.nodes ||= isNew ? [] : undefined;
 });
+// NLU test: what would this flow understand from a sentence?
+router.post('/flows/:id/nlu', wrap(async (req, res) => { const f = store.get('flows', req.params.id); need(f, 'Not found'); res.json(await nlu.analyze(String(req.body?.text || ''), f)); }));
+
+// Lexicons (custom slots)
+crud('lexicons', 'lex', ['name', 'description', 'entries'], (d, isNew) => {
+  if (isNew) need(d.name, 'name is required');
+  if (d.entries) need(Array.isArray(d.entries) && d.entries.every((e) => e.keyphrase && e.slot), 'entries must be [{keyphrase, slot, synonyms[]}]');
+});
+
+// Contact profiles
+router.get('/profiles', (req, res) => {
+  const q = String(req.query.q || '').toLowerCase();
+  const rows = store.list('profiles', (p) => !q || JSON.stringify(p).toLowerCase().includes(q));
+  res.json(rows.sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : -1)).slice(0, 300));
+});
+router.get('/profiles/:id', (req, res) => {
+  const p = store.get('profiles', req.params.id); if (!p) return res.status(404).json({ error: 'Not found' });
+  res.json({ ...p, conversationList: store.list('conversations', (c) => c.profileId === p.id).map(conversations.summary) });
+});
+router.put('/profiles/:id', wrap((req, res) => { need(store.get('profiles', req.params.id), 'Not found'); need(req.body?.data && typeof req.body.data === 'object', 'data object required'); res.json(store.update('profiles', req.params.id, { data: req.body.data })); }));
+router.delete('/profiles/:id', (req, res) => res.json({ ok: store.remove('profiles', req.params.id) }));
 crud('endpoints', 'ep', ['name', 'channel', 'target', 'config', 'enabled'], (d, isNew) => {
   if (isNew) { need(d.name, 'name is required'); need(CHANNELS.includes(d.channel), `channel must be one of ${CHANNELS.join(', ')}`); }
   if (d.target) { need(['flow', 'agent'].includes(d.target.type), 'target.type must be flow or agent'); need(store.get(d.target.type === 'flow' ? 'flows' : 'agents', d.target.id), 'target not found'); }
@@ -97,7 +120,9 @@ router.post('/playground', wrap(async (req, res) => {
   const endpoint = { id: 'playground', channel: 'playground', target, config: {} };
   const r = await conversations.handleInbound({ endpoint, externalId: ext, userId: 'tester', text });
   const lastTrace = r.conversation.trace[r.conversation.trace.length - 1];
-  res.json({ conversationId: r.conversation.id, status: r.conversation.status, outputs: r.outputs, context: r.conversation.context, trace: lastTrace?.steps || [] });
+  const lastUser = [...r.conversation.messages].reverse().find((m) => m.role === 'user');
+  const nluStep = (lastTrace?.steps || []).find((x) => x.type === 'nlu');
+  res.json({ conversationId: r.conversation.id, status: r.conversation.status, outputs: r.outputs, context: r.conversation.context, nlu: lastUser?.nlu ? { ...lastUser.nlu, slots: nluStep ? Object.fromEntries((nluStep.slots || []).map((k) => [k, true])) : {} } : null, trace: lastTrace?.steps || [] });
 }));
 
 // ---- analytics ----
@@ -116,13 +141,18 @@ router.get('/analytics', (req, res) => {
   }
   const errors = rows.filter((c) => c.messages.some((m) => m.data?.error)).length;
   const intents = {};
-  for (const c of rows) if (c.context?.lastIntent) intents[c.context.lastIntent] = (intents[c.context.lastIntent] || 0) + 1;
+  const goals = {};
+  for (const c of rows) {
+    const seen = new Set();
+    for (const m of c.messages) if (m.role === 'user' && m.nlu?.intent && !seen.has(m.nlu.intent)) { seen.add(m.nlu.intent); intents[m.nlu.intent] = (intents[m.nlu.intent] || 0) + 1; }
+    for (const g of c.goals || []) goals[g.name] = (goals[g.name] || 0) + 1;
+  }
   res.json({
     days, conversations: rows.length, userMessages: userMsgs,
     avgTurns: rows.length ? Math.round((userMsgs / rows.length) * 10) / 10 : 0,
     handovers: handed.length, containmentRate: rows.length ? Math.round((1 - handed.length / rows.length) * 1000) / 10 : null,
     openInbox: store.list('conversations', (c) => ['handover', 'human'].includes(c.status)).length,
-    errors, byDay, byChannel, byEndpoint, intents,
+    errors, byDay, byChannel, byEndpoint, intents, goals, profiles: store.list('profiles').length,
   });
 });
 

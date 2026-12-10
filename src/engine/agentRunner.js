@@ -11,6 +11,7 @@ function systemPrompt(agent, conversation, inFlow) {
     'Never invent facts about the company — use knowledge_search or other tools, and say so if you cannot find the answer.',
     inFlow ? "When the user's request is complete, or they want something outside your job, call exit_agent." : '',
     `Known conversation context (JSON): ${JSON.stringify(conversation.context).slice(0, 2000)}`,
+    conversation.profileId ? `Contact profile (JSON): ${JSON.stringify(require('../store').get('profiles', conversation.profileId)?.data || {}).slice(0, 1000)}` : '',
     `Current time: ${new Date().toISOString()}`,
   ].filter(Boolean).join('\n\n');
 }

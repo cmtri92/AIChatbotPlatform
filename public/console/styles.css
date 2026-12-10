@@ -82,3 +82,35 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: upp
 .route-row { display: grid; grid-template-columns: 1fr 1.4fr 1fr auto; gap: 6px; margin-bottom: 6px; } .route-row input, .route-row select { margin: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; } .chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; display: inline-flex; align-items: center; }
 .empty { text-align: center; padding: 40px; color: var(--muted); }
+/* ---- v2: Cognigy-style flow editor ---- */
+.tabs { display: flex; gap: 2px; background: #eef0f5; border-radius: 8px; padding: 3px; margin-left: 12px; }
+.tabs button { border: 0; background: transparent; padding: 5px 14px; border-radius: 6px; cursor: pointer; font: inherit; color: var(--muted); }
+.tabs button.on { background: #fff; color: var(--text); box-shadow: var(--shadow); font-weight: 600; }
+.flow-ed { display: grid; grid-template-columns: 1fr 380px; gap: 0; height: calc(100vh - 120px); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: #fff; }
+.canvas-wrap { overflow: auto; background: radial-gradient(#dfe3ec 1px, transparent 1px) 0 0/18px 18px, #f8fafc; display: flex; justify-content: center; align-items: flex-start; padding: 10px; }
+.canvas-wrap svg { display: block; flex: none; }
+.gnode { cursor: pointer; } .gnode > rect:first-child { fill: #fff; stroke-width: 1.5; filter: drop-shadow(0 1px 2px rgba(0,0,0,.08)); }
+.gnode.sel > rect:first-child { stroke-width: 3; }
+.edge { fill: none; stroke: #94a3b8; stroke-width: 1.4; } .edge.err { stroke: #f87171; stroke-dasharray: 4 3; } .edge.back { stroke-dasharray: 2 3; }
+.elabel { font-size: 10px; fill: #64748b; font-family: system-ui, sans-serif; }
+.plus { cursor: pointer; opacity: 0; transition: opacity .12s; } .plus circle { fill: var(--brand); } .plus text { fill: #fff; font-size: 14px; font-weight: 700; font-family: system-ui; }
+.canvas-wrap svg:hover .plus { opacity: .35; } .canvas-wrap .plus:hover { opacity: 1 !important; }
+.node-panel { border-left: 1px solid var(--line); overflow-y: auto; background: #fff; }
+.np-hd { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 3px solid; position: sticky; top: 0; background: #fff; z-index: 1; }
+.np-hd input { margin: 2px 0 0; font-weight: 600; } .np-ic { width: 34px; height: 34px; border-radius: 8px; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 15px; }
+.np-ty { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+.np-body { padding: 12px 14px 30px; } .np-sec { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; margin: 18px 0 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.np-body .fld { margin-bottom: 12px; } label.chk { display: flex; align-items: center; font-weight: 400; }
+.btn.xs { padding: 1px 7px; font-size: 12px; border-radius: 6px; }
+.type-menu { position: fixed; z-index: 60; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.15); width: 230px; max-height: 440px; overflow-y: auto; padding: 6px; }
+.type-menu .tm-h { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 8px 8px 2px; font-weight: 700; }
+.type-menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; cursor: pointer; font: inherit; }
+.type-menu button:hover { background: var(--brand-2); }
+.zoom { position: fixed; bottom: 18px; left: 240px; display: flex; gap: 4px; z-index: 5; }
+.route-row.two { grid-template-columns: 1fr 1fr auto; }
+.intent { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; } .intent label { margin: 8px 0 0; }
+.pill.intent { background: #fdf2f8; color: #be185d; }
+.rbtn { display: inline-block; border: 1px solid var(--brand); color: var(--brand); background: #fff; border-radius: 8px; font-size: 12px; padding: 3px 9px; margin: 4px 4px 0 0; cursor: pointer; }
+.rgal { display: flex; gap: 6px; overflow-x: auto; margin-top: 6px; } .rcard { flex: 0 0 150px; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 8px; }
+.rlist > div { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.rdate { margin: 0; width: auto; }

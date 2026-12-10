@@ -23,12 +23,14 @@
       <div class="nav-h">Build</div>
       <a href="#/agents" data-v="agents">🤖 AI Agents</a>
       <a href="#/flows" data-v="flows">🔀 Flows</a>
+      <a href="#/lexicons" data-v="lexicons">🏷 Lexicons</a>
       <a href="#/knowledge" data-v="knowledge">📚 Knowledge</a>
       <div class="nav-h">Deploy</div>
       <a href="#/endpoints" data-v="endpoints">🔌 Endpoints</a>
       <div class="nav-h">Manage</div>
       <a href="#/inbox" data-v="inbox">🎧 Live Inbox <span id="inboxBadge" class="badge hidden">0</span></a>
       <a href="#/conversations" data-v="conversations">💬 Conversations</a>
+      <a href="#/profiles" data-v="profiles">👤 Contact Profiles</a>
       <a href="#/snapshots" data-v="snapshots">🗂 Snapshots</a>
     </nav>
     <div class="sidebar-foot"><button class="btn ghost sm" id="pgOpen">▶ Playground</button><button class="btn ghost sm" id="logout">Sign out</button></div>
@@ -40,6 +42,7 @@
       <div class="row"><select id="pgTarget"></select><button class="btn sm" id="pgReset" title="New session">↺</button></div>
       <div id="pgLog" class="pg-log"></div>
       <form id="pgForm" class="pg-form"><input id="pgInput" placeholder="Say something…" autocomplete="off"><button class="btn primary sm">Send</button></form>
+      <div id="pgNlu" class="small muted">intent: —</div>
       <details open><summary>Context</summary><pre id="pgCtx" class="code small">{}</pre></details>
       <details><summary>Trace (last turn)</summary><pre id="pgTrace" class="code small">[]</pre></details>
     </div>

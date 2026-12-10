@@ -89,7 +89,8 @@
         <div class="card"><h2>By channel</h2>${hbars(a.byChannel)}</div>
         <div class="card"><h2>By endpoint</h2>${hbars(a.byEndpoint, epName)}</div>
         <div class="card"><h2>Top intents</h2>${hbars(a.intents)}</div>
-      </div>`;
+      </div>
+      <div class="grid g2"><div class="card"><h2>Goals reached</h2>${hbars(a.goals || {})}</div><div class="card stat"><div class="l">Contact profiles</div><div class="v">${a.profiles ?? 0}</div><div class="muted small">users the platform remembers</div></div></div>`;
   };
 
   // ---------------- AI agents ----------------
@@ -158,165 +159,359 @@
     $('#test').onclick = safe(async () => { await api('PUT', '/agents/' + id, collect()); openPlayground({ type: 'agent', id }); });
   }
 
-  // ---------------- flows ----------------
-  const NODE_COLORS = { say: '#2563eb', question: '#7c3aed', condition: '#d97706', setContext: '#64748b', http: '#0891b2', llmRouter: '#db2777', aiAgent: '#059669', handover: '#dc2626', end: '#111827' };
-  const F = (k, label, type = 'text', extra = {}) => ({ k, label, type, ...extra });
-  const NODE_SCHEMA = {
-    say: [F('text', 'Text', 'textarea'), F('quickReplies', 'Quick replies (comma separated)', 'csv')],
-    question: [F('text', 'Question', 'textarea'), F('saveTo', 'Save answer to context.'), F('validation', 'Validation', 'select', { options: ['text', 'email', 'number', 'yesno', 'regex'] }), F('pattern', 'Regex pattern (if regex)'), F('reprompt', 'Re-prompt on invalid answer'), F('quickReplies', 'Quick replies (comma separated)', 'csv')],
-    condition: [F('left', 'Left (e.g. {{context.x}})'), F('op', 'Operator', 'select', { options: ['==', '!=', '>', '<', '>=', '<=', 'contains', 'exists', 'empty', 'matches'] }), F('right', 'Right')],
-    setContext: [F('key', 'Context key'), F('value', 'Value (JSON or text, templates allowed)')],
-    http: [F('method', 'Method', 'select', { options: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }), F('url', 'URL'), F('headers', 'Headers (JSON)', 'json'), F('body', 'Body (JSON template)', 'textarea'), F('saveTo', 'Save response to context.')],
-    llmRouter: [F('routes', 'Routes', 'routes'), F('agentId', 'Use LLM of agent', 'agent'), F('fallback', 'Fallback (no match) →', 'edge')],
-    aiAgent: [F('agentId', 'AI Agent', 'agent'), F('intro', 'Intro message (when not using input)'), F('useInput', 'Pass the current user message to the agent', 'bool')],
-    handover: [F('text', 'Message to user', 'textarea'), F('queue', 'Queue / reason'), F('summary', 'Summary for human agent (templates allowed)')],
-    end: [F('text', 'Closing text', 'textarea'), F('quickReplies', 'Quick replies (comma separated)', 'csv')],
+  // ---------------- flows (Cognigy-style chart + node editor) ----------------
+  const NODE_META = {
+    say: { icon: '💬', color: '#2563eb', group: 'Basic', title: 'Say' },
+    question: { icon: '❓', color: '#7c3aed', group: 'Basic', title: 'Question' },
+    end: { icon: '⏹', color: '#111827', group: 'Basic', title: 'End' },
+    sleep: { icon: '⏱', color: '#64748b', group: 'Basic', title: 'Sleep' },
+    condition: { icon: '⑂', color: '#d97706', group: 'Logic', title: 'If' },
+    lookup: { icon: '☰', color: '#ea580c', group: 'Logic', title: 'Lookup' },
+    goTo: { icon: '↪', color: '#0f766e', group: 'Logic', title: 'Go To' },
+    executeFlow: { icon: '⤵', color: '#0f766e', group: 'Logic', title: 'Execute Flow' },
+    code: { icon: '</>', color: '#334155', group: 'Logic', title: 'Code' },
+    setContext: { icon: '＋', color: '#64748b', group: 'Data', title: 'Add to Context' },
+    updateProfile: { icon: '👤', color: '#64748b', group: 'Data', title: 'Update Profile' },
+    goal: { icon: '🏁', color: '#16a34a', group: 'Data', title: 'Goal' },
+    http: { icon: '⇄', color: '#0891b2', group: 'Services', title: 'HTTP Request' },
+    aiAgent: { icon: '🤖', color: '#059669', group: 'AI', title: 'AI Agent' },
+    llmPrompt: { icon: '✨', color: '#9333ea', group: 'AI', title: 'LLM Prompt' },
+    llmRouter: { icon: '🧭', color: '#db2777', group: 'AI', title: 'AI Router' },
+    searchExtract: { icon: '📚', color: '#4f46e5', group: 'AI', title: 'Search Extract Output' },
+    handover: { icon: '🎧', color: '#dc2626', group: 'Handover', title: 'Handover to Agent' },
   };
-  const NODE_EDGES = { say: ['next'], question: ['next'], condition: ['nextTrue', 'nextFalse'], setContext: ['next'], http: ['next', 'nextError'], llmRouter: [], aiAgent: ['next'], handover: [], end: [] };
+  const RICH_TEMPLATES = {
+    buttons: { type: 'buttons', text: 'Choose an option', buttons: [{ title: 'Option A', type: 'postback', payload: 'Option A' }, { title: 'Website', type: 'url', url: 'https://example.com' }] },
+    gallery: { type: 'gallery', items: [{ title: 'Card 1', subtitle: 'Description', imageUrl: '', buttons: [{ title: 'Select', type: 'postback', payload: 'Card 1' }] }, { title: 'Card 2', subtitle: 'Description', imageUrl: '', buttons: [{ title: 'Select', type: 'postback', payload: 'Card 2' }] }] },
+    list: { type: 'list', header: 'Our services', items: [{ title: 'Item 1', subtitle: 'Details', button: { title: 'Choose', type: 'postback', payload: 'Item 1' } }] },
+    image: { type: 'image', url: 'https://example.com/image.png', alt: 'Image' },
+    datePicker: { type: 'datePicker', text: 'Pick a date', buttonText: 'Select', minDate: '', maxDate: '' },
+  };
+  const F = (k, label, type = 'text', extra = {}) => ({ k, label, type, ...extra });
+  const RICH = F('richMedia', 'Rich media (webchat)', 'rich');
+  const NODE_SCHEMA = {
+    say: [F('text', 'Text', 'textarea'), F('quickReplies', 'Quick replies (comma separated)', 'csv'), RICH],
+    question: [F('text', 'Question text', 'textarea'), F('type', 'Question type', 'select', { options: () => META.questionTypes }),
+      F('slot', 'Slot name (lexicon slot or DATE, NUMBER…)', 'text', { when: (c) => c.type === 'slot' }),
+      F('intents', 'Accepted intents (comma separated, blank = any)', 'csv', { when: (c) => c.type === 'intent' }),
+      F('pattern', 'Regex pattern', 'text', { when: (c) => c.type === 'regex' }),
+      F('entity', 'What to extract (LLM)', 'text', { when: (c) => c.type === 'llm' }), F('agentId', 'Use LLM of agent', 'agent', { when: (c) => c.type === 'llm' }),
+      F('saveTo', 'Store answer in context.'), F('profileField', 'Also store in contact profile.'), F('reprompt', 'Re-prompt on invalid answer'),
+      F('maxAttempts', 'Escalate after N invalid answers (0 = never)', 'number'), F('quickReplies', 'Quick replies (comma separated)', 'csv'), RICH],
+    end: [F('text', 'Closing text', 'textarea'), F('quickReplies', 'Quick replies (comma separated)', 'csv'), F('stayInFlow', 'Stay in this flow for the next message (default: return to main flow)', 'bool')],
+    sleep: [F('ms', 'Delay (ms, max 5000)', 'number')],
+    condition: [F('left', 'Left (e.g. {{input.intent}}, {{context.x}})'), F('op', 'Operator', 'select', { options: ['==', '!=', '>', '<', '>=', '<=', 'contains', 'exists', 'empty', 'matches'] }), F('right', 'Right')],
+    lookup: [F('value', 'Value to switch on (default {{input.intent}})'), F('cases', 'Cases', 'cases'), F('default', 'Default →', 'edge')],
+    goTo: [F('flowId', 'Flow', 'flow'), F('nodeId', 'Start at node id (optional)'), F('mode', 'Then', 'select', { options: ['continue', 'wait'] })],
+    executeFlow: [F('flowId', 'Flow', 'flow'), F('nodeId', 'Start at node id (optional)')],
+    code: [F('code', 'JavaScript (async). Available: input, context, profile, actions.output(text, data), actions.setNext(nodeId), actions.log()', 'code'), F('timeoutMs', 'Timeout (ms)', 'number')],
+    setContext: [F('key', 'Context key'), F('value', 'Value (JSON or text, templates allowed)'), F('mode', 'Mode', 'select', { options: ['set', 'append', 'remove'] })],
+    updateProfile: [F('field', 'Profile field (e.g. firstName, email, vehicle)'), F('value', 'Value (templates allowed)')],
+    goal: [F('name', 'Goal name (counted once per conversation in Analytics)')],
+    http: [F('method', 'Method', 'select', { options: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }), F('url', 'URL'), F('headers', 'Headers (JSON)', 'json'), F('body', 'Body (JSON template)', 'textarea'), F('saveTo', 'Store response in context.'), F('timeoutMs', 'Timeout (ms)', 'number')],
+    aiAgent: [F('agentId', 'AI Agent', 'agent'), F('intro', 'Intro message (when not using input)'), F('useInput', 'Pass the current user message to the agent', 'bool')],
+    llmPrompt: [F('agentId', 'Use LLM of agent', 'agent'), F('system', 'System prompt', 'textarea'), F('prompt', 'Prompt (templates allowed)', 'textarea'), F('saveTo', 'Store result in context.'), F('output', 'Send result to user', 'bool', { default: true }), F('parseJson', 'Parse JSON result', 'bool'), F('temperature', 'Temperature', 'number')],
+    llmRouter: [F('routes', 'Routes', 'routes'), F('agentId', 'Use LLM of agent', 'agent'), F('fallback', 'Fallback →', 'edge')],
+    searchExtract: [F('storeIds', 'Knowledge stores', 'stores'), F('query', 'Query (default {{input.text}})'), F('mode', 'Mode', 'select', { options: ['extractOutput', 'extract', 'search'] }), F('agentId', 'Use LLM of agent', 'agent'), F('topK', 'Top K', 'number'), F('instructions', 'Extra answer instructions', 'textarea'), F('notFoundText', 'Text when nothing found'), F('showSources', 'Show sources', 'bool', { default: true }), F('saveTo', 'Store results in context.')],
+    handover: [F('text', 'Message to user', 'textarea'), F('queue', 'Queue / reason'), F('summary', 'Summary for the human agent (templates allowed)')],
+  };
+  const NODE_EDGES = { say: ['next'], question: ['next', 'nextEscalation'], end: [], sleep: ['next'], condition: ['nextTrue', 'nextFalse'], lookup: [], goTo: [], executeFlow: ['next'], code: ['next', 'nextError'], setContext: ['next'], updateProfile: ['next'], goal: ['next'], http: ['next', 'nextError'], aiAgent: ['next'], llmPrompt: ['next', 'nextError'], llmRouter: [], searchExtract: ['next', 'nextNotFound'], handover: [] };
+  const EDGE_LABEL = { next: '', nextTrue: 'then', nextFalse: 'else', nextError: 'error', nextEscalation: 'escalate', nextNotFound: 'not found' };
+  const meta = (t) => NODE_META[t] || { icon: '•', color: '#94a3b8', title: t };
+  const preview = (n) => { const c = n.config || {}; return String(c.text || c.richMedia?.text || c.url || c.prompt || c.name || c.key || c.field || c.value || c.left || (c.code || '').split('\n').find((l) => l && !l.startsWith('//')) || '').replace(/\s+/g, ' ').slice(0, 27) + (String(c.text || c.richMedia?.text || c.url || c.prompt || '').length > 27 ? '…' : ''); };
 
   VIEWS.flows = async (id) => {
     if (id) return flowEditor(id);
     const flows = await api('GET', '/flows');
     view().innerHTML = `<div class="page-hd"><h1>Flows</h1><span class="sp"></span><button class="btn primary" id="newFlow">+ New Flow</button></div>
-      <div class="card">${flows.length ? `<table><tr><th>Name</th><th>Description</th><th>Nodes</th><th>Updated</th></tr>${flows.map((f) => `<tr class="click" data-id="${esc(f.id)}"><td><b>${esc(f.name)}</b></td><td class="muted">${esc(f.description || '')}</td><td>${(f.nodes || []).length}</td><td class="muted">${ago(f.updatedAt)}</td></tr>`).join('')}</table>` : '<div class="empty">No flows yet</div>'}</div>`;
+      <div class="card">${flows.length ? `<table><tr><th>Name</th><th>Description</th><th>Nodes</th><th>Intents</th><th>Updated</th></tr>${flows.map((f) => `<tr class="click" data-id="${esc(f.id)}"><td><b>${esc(f.name)}</b></td><td class="muted">${esc(f.description || '')}</td><td>${(f.nodes || []).length}</td><td>${(f.intents || []).length}</td><td class="muted">${ago(f.updatedAt)}</td></tr>`).join('')}</table>` : '<div class="empty">No flows yet</div>'}</div>`;
     $$('tr[data-id]').forEach((tr) => (tr.onclick = () => go('/flows/' + tr.dataset.id)));
-    $('#newFlow').onclick = safe(async () => { const name = prompt('Flow name', 'New Flow'); if (!name) return; const f = await api('POST', '/flows', { name, startNodeId: 'start', nodes: [{ id: 'start', type: 'say', label: 'start', config: { text: 'Hello! How can I help?' } }] }); go('/flows/' + f.id); });
+    $('#newFlow').onclick = safe(async () => { const name = prompt('Flow name', 'New Flow'); if (!name) return; const f = await api('POST', '/flows', { name, startNodeId: 'start', intents: [], lexiconIds: [], nodes: [{ id: 'start', type: 'say', label: 'Welcome', config: { text: 'Hello! How can I help?' } }] }); go('/flows/' + f.id); });
   };
 
   async function flowEditor(id) {
-    const [flow, agents] = await Promise.all([api('GET', '/flows/' + id), api('GET', '/agents')]);
+    const [flow, agents, flows, stores, lexicons] = await Promise.all([api('GET', '/flows/' + id), api('GET', '/agents'), api('GET', '/flows'), api('GET', '/knowledgeStores'), api('GET', '/lexicons')]);
     let nodes = flow.nodes || [];
-    let selected = null;
-    let dirty = false;
+    flow.intents ||= []; flow.lexiconIds ||= []; flow.nlu ||= { mode: 'lexical', threshold: 0.4 };
+    let selected = null, dirty = false, tab = 'chart', zoom = Number(localStorage.getItem('mcb_zoom') || 1);
     view().innerHTML = `
-      <div class="page-hd"><a href="#/flows">← Flows</a><input id="flowName" value="${esc(flow.name)}" style="max-width:300px;font-weight:600;font-size:16px;margin:0">
-        <label class="row" style="margin:0">Start<select id="startNode" style="margin:0;width:160px"></select></label><span class="sp"></span>
-        <select id="addType" style="width:140px;margin:0">${META.nodeTypes.map((t) => `<option>${t}</option>`).join('')}</select><button class="btn" id="addNode">+ Node</button>
-        <button class="btn" id="json">{ } JSON</button><button class="btn" id="test">▶ Test</button><button class="btn danger" id="del">Delete</button><button class="btn primary" id="save">Save</button></div>
-      <div class="flow-ed"><div class="node-list" id="nodeList"></div><div class="graph-wrap" id="graph"></div></div>`;
-
-    const edgeOptions = (val) => `<option value="">— none —</option>${nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === val ? 'selected' : ''}>${esc(n.id)} (${n.type})</option>`).join('')}`;
-    const agentOptions = (val) => `<option value="">— select —</option>${agents.map((a) => `<option value="${esc(a.id)}" ${a.id === val ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
+      <div class="page-hd"><a href="#/flows">← Flows</a><h1 id="fTitle">${esc(flow.name)}</h1>
+        <div class="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="nlu">NLU</button><button data-tab="settings">Settings</button></div>
+        <span class="sp"></span><button class="btn" id="test">▶ Test</button><button class="btn primary" id="save">Save</button></div>
+      <div id="tabBody"></div>`;
     const mark = () => { dirty = true; $('#save').textContent = 'Save •'; };
+    const byId = (nid) => nodes.find((x) => x.id === nid);
+    const edgeOptions = (val) => `<option value="">— none —</option>${nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === val ? 'selected' : ''}>${esc(n.label || n.id)} · ${esc(meta(n.type).title)}</option>`).join('')}`;
+    const opt = (list, val, label = (x) => x.name) => `<option value="">— select —</option>${list.map((x) => `<option value="${esc(x.id)}" ${x.id === val ? 'selected' : ''}>${esc(label(x))}</option>`).join('')}`;
 
-    function fieldHtml(n, f) {
-      const v = n.config?.[f.k];
-      const attr = `data-node="${esc(n.id)}" data-k="${f.k}" data-t="${f.type}"`;
-      switch (f.type) {
-        case 'textarea': return `<label>${f.label}<textarea ${attr}>${esc(v ?? '')}</textarea></label>`;
-        case 'select': return `<label>${f.label}<select ${attr}>${f.options.map((o) => `<option ${o === (v || f.options[0]) ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
-        case 'csv': return `<label>${f.label}<input ${attr} value="${esc((v || []).join(', '))}"></label>`;
-        case 'json': return `<label>${f.label}<textarea class="code" ${attr}>${esc(v ? JSON.stringify(v, null, 2) : '')}</textarea></label>`;
-        case 'bool': return `<label><input type="checkbox" ${attr} ${v ? 'checked' : ''}>${f.label}</label>`;
-        case 'agent': return `<label>${f.label}<select ${attr}>${agentOptions(v)}</select></label>`;
-        case 'edge': return `<label>${f.label}<select ${attr}>${edgeOptions(v)}</select></label>`;
-        case 'routes': return `<div><b class="small">Routes</b> <span class="muted small">label · example phrases · go to</span>${(v || []).map((r, i) => `<div class="route-row"><input data-route="${i}" data-rk="label" data-node="${esc(n.id)}" value="${esc(r.label)}" placeholder="label"><input data-route="${i}" data-rk="examples" data-node="${esc(n.id)}" value="${esc(r.examples || '')}" placeholder="examples"><select data-route="${i}" data-rk="next" data-node="${esc(n.id)}">${edgeOptions(r.next)}</select><button class="btn sm danger" data-delroute="${i}" data-node="${esc(n.id)}">×</button></div>`).join('')}<button class="btn sm" data-addroute data-node="${esc(n.id)}">+ route</button></div>`;
-        default: return `<label>${f.label}<input ${attr} value="${esc(v ?? '')}"></label>`;
-      }
-    }
-    function renderList() {
-      $('#startNode').innerHTML = nodes.map((n) => `<option ${n.id === flow.startNodeId ? 'selected' : ''}>${esc(n.id)}</option>`).join('');
-      $('#nodeList').innerHTML = nodes.map((n) => `
-        <div class="node ${n.id === selected ? 'sel' : ''}" style="--c:${NODE_COLORS[n.type] || '#94a3b8'}" id="card_${esc(n.id)}">
-          <div class="node-hd" data-toggle="${esc(n.id)}"><span class="ty">${n.type}</span><span class="id">${esc(n.id)}</span><span class="sp"></span><span class="muted small">${esc(String(n.config?.text || n.config?.url || '').slice(0, 40))}</span></div>
-          ${n.id === selected ? `<div class="node-body">
-            <div class="grid g2"><label>Node id<input data-rename="${esc(n.id)}" value="${esc(n.id)}"></label><label>Label<input data-label="${esc(n.id)}" value="${esc(n.label || '')}"></label></div>
-            ${(NODE_SCHEMA[n.type] || []).map((f) => fieldHtml(n, f)).join('')}
-            <div class="grid g2">${(NODE_EDGES[n.type] || []).map((e) => `<label>${e} →<select data-edge="${e}" data-node="${esc(n.id)}">${edgeOptions(n[e])}</select></label>`).join('')}</div>
-            <div class="row"><button class="btn sm danger" data-delnode="${esc(n.id)}">Delete node</button></div>
-          </div>` : ''}
-        </div>`).join('') || '<div class="empty">No nodes</div>';
-      bindList();
-    }
-    function bindList() {
-      $$('[data-toggle]').forEach((el) => (el.onclick = () => { selected = selected === el.dataset.toggle ? null : el.dataset.toggle; renderList(); renderGraph(); }));
-      $$('[data-k]').forEach((el) => (el.onchange = () => {
-        const n = nodes.find((x) => x.id === el.dataset.node); n.config ||= {};
-        const t = el.dataset.t; let v = el.type === 'checkbox' ? el.checked : el.value;
-        if (t === 'csv') v = v.split(',').map((s) => s.trim()).filter(Boolean);
-        if (t === 'json') { try { v = v.trim() ? JSON.parse(v) : undefined; } catch { return toast('Invalid JSON', true); } }
-        n.config[el.dataset.k] = v; mark(); renderGraph();
-      }));
-      $$('[data-edge]').forEach((el) => (el.onchange = () => { const n = nodes.find((x) => x.id === el.dataset.node); n[el.dataset.edge] = el.value || undefined; mark(); renderGraph(); }));
-      $$('[data-route]').forEach((el) => (el.onchange = () => { const n = nodes.find((x) => x.id === el.dataset.node); n.config.routes[el.dataset.route][el.dataset.rk] = el.value; mark(); renderGraph(); }));
-      $$('[data-addroute]').forEach((el) => (el.onclick = () => { const n = nodes.find((x) => x.id === el.dataset.node); (n.config.routes ||= []).push({ label: 'new_intent', examples: '', next: '' }); mark(); renderList(); }));
-      $$('[data-delroute]').forEach((el) => (el.onclick = () => { const n = nodes.find((x) => x.id === el.dataset.node); n.config.routes.splice(Number(el.dataset.delroute), 1); mark(); renderList(); renderGraph(); }));
-      $$('[data-label]').forEach((el) => (el.onchange = () => { nodes.find((x) => x.id === el.dataset.label).label = el.value; mark(); renderGraph(); }));
-      $$('[data-rename]').forEach((el) => (el.onchange = () => {
-        const old = el.dataset.rename, nu = el.value.trim().replace(/[^\w-]/g, '_');
-        if (!nu || nodes.some((x) => x.id === nu)) { toast('Id must be unique', true); el.value = old; return; }
-        for (const n of nodes) {
-          if (n.id === old) n.id = nu;
-          for (const e of ['next', 'nextTrue', 'nextFalse', 'nextError']) if (n[e] === old) n[e] = nu;
-          if (n.config?.fallback === old) n.config.fallback = nu;
-          for (const r of n.config?.routes || []) if (r.next === old) r.next = nu;
-        }
-        if (flow.startNodeId === old) flow.startNodeId = nu;
-        selected = nu; mark(); renderList(); renderGraph();
-      }));
-      $$('[data-delnode]').forEach((el) => (el.onclick = () => {
-        const id = el.dataset.delnode; nodes = nodes.filter((n) => n.id !== id);
-        for (const n of nodes) { for (const e of ['next', 'nextTrue', 'nextFalse', 'nextError']) if (n[e] === id) delete n[e]; if (n.config?.fallback === id) delete n.config.fallback; for (const r of n.config?.routes || []) if (r.next === id) r.next = ''; }
-        selected = null; mark(); renderList(); renderGraph();
-      }));
-    }
     function edgesOf(n) {
-      const out = [];
-      for (const e of NODE_EDGES[n.type] || []) if (n[e]) out.push([n[e], e === 'next' ? '' : e.replace('next', '').toLowerCase()]);
-      for (const r of n.config?.routes || []) if (r.next) out.push([r.next, r.label]);
-      if (n.config?.fallback) out.push([n.config.fallback, 'fallback']);
+      const out = [], c = n.config || {};
+      for (const e of NODE_EDGES[n.type] || []) if (n[e]) out.push([n[e], EDGE_LABEL[e] ?? e, e]);
+      for (const r of c.routes || []) if (r.next) out.push([r.next, r.label]);
+      for (const k of c.cases || []) if (k.next) out.push([k.next, String(k.value)]);
+      if (c.fallback) out.push([c.fallback, 'fallback']);
+      if (c.default) out.push([c.default, 'default']);
       return out;
     }
-    function renderGraph() {
-      // Layered layout: BFS depth from start node
-      const depth = {}; const start = flow.startNodeId || nodes[0]?.id; const q = start ? [start] : []; if (start) depth[start] = 0;
-      while (q.length) { const id = q.shift(); const n = nodes.find((x) => x.id === id); if (!n) continue; for (const [t] of edgesOf(n)) if (depth[t] === undefined && nodes.some((x) => x.id === t)) { depth[t] = depth[id] + 1; q.push(t); } }
-      let maxD = Math.max(0, ...Object.values(depth)); for (const n of nodes) if (depth[n.id] === undefined) depth[n.id] = ++maxD;
+
+    // ---------- Chart ----------
+    function renderChart() {
+      $('#tabBody').innerHTML = `<div class="flow-ed"><div class="canvas-wrap" id="canvas"></div><aside class="node-panel" id="panel"></aside></div>
+        <div class="zoom"><button class="btn sm" data-z="-">−</button><button class="btn sm" data-z="0">${Math.round(zoom * 100)}%</button><button class="btn sm" data-z="+">+</button></div>`;
+      $$('[data-z]').forEach((b) => (b.onclick = () => { zoom = b.dataset.z === '+' ? Math.min(1.6, zoom + 0.1) : b.dataset.z === '-' ? Math.max(0.4, zoom - 0.1) : 1; localStorage.setItem('mcb_zoom', zoom); renderChart(); }));
+      drawGraph(); renderPanel();
+    }
+    function drawGraph() {
+      const start = flow.startNodeId || nodes[0]?.id;
+      const depth = {}; const q = start && byId(start) ? [start] : []; if (q.length) depth[start] = 0;
+      while (q.length) { const nid = q.shift(); const n = byId(nid); if (!n) continue; for (const [t] of edgesOf(n)) if (depth[t] === undefined && byId(t)) { depth[t] = depth[nid] + 1; q.push(t); } }
+      let maxD = Math.max(0, ...Object.values(depth)); const orphans = nodes.filter((n) => depth[n.id] === undefined);
+      if (orphans.length) { maxD++; orphans.forEach((n) => (depth[n.id] = maxD)); }
       const rows = {}; for (const n of nodes) (rows[depth[n.id]] ||= []).push(n);
-      const W = 150, H = 44, GX = 24, GY = 46, pos = {};
+      const W = 200, H = 56, GX = 26, GY = 54, pos = {};
       const widest = Math.max(1, ...Object.values(rows).map((r) => r.length));
-      const width = widest * (W + GX) + GX;
-      Object.entries(rows).forEach(([d, r]) => { const off = (width - r.length * (W + GX) + GX) / 2; r.forEach((n, i) => (pos[n.id] = { x: off + i * (W + GX), y: 20 + Number(d) * (H + GY) })); });
-      const height = 40 + (Math.max(0, ...Object.keys(rows).map(Number)) + 1) * (H + GY);
-      let svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>`;
-      for (const n of nodes) for (const [t, lbl] of edgesOf(n)) {
+      const width = Math.max(widest * (W + GX) + GX, 600);
+      const parents = {}; for (const n of nodes) for (const [t] of edgesOf(n)) (parents[t] ||= []).push(n.id);
+      Object.keys(rows).map(Number).sort((a, b) => a - b).forEach((d) => {
+        const r = rows[d];
+        if (d > 0) r.sort((a, b) => { const bc = (x) => { const ps = (parents[x.id] || []).filter((p) => pos[p]); return ps.length ? ps.reduce((s, p) => s + pos[p].x, 0) / ps.length : 1e9; }; return bc(a) - bc(b); });
+        const off = (width - r.length * (W + GX) + GX) / 2;
+        r.forEach((n, i) => (pos[n.id] = { x: off + i * (W + GX), y: 24 + d * (H + GY) }));
+      });
+      const height = 60 + (maxD + 1) * (H + GY);
+      let svg = `<svg width="${width * zoom}" height="${height * zoom}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>`;
+      for (const n of nodes) for (const [t, lbl, kind] of edgesOf(n)) {
         const a = pos[n.id], b = pos[t]; if (!a || !b) continue;
         const x1 = a.x + W / 2, y1 = a.y + H, x2 = b.x + W / 2, y2 = b.y;
-        const d = y2 > y1 ? `M${x1},${y1} C${x1},${(y1 + y2) / 2} ${x2},${(y1 + y2) / 2} ${x2},${y2}` : `M${x1},${y1} C${x1 + 80},${y1 + 60} ${x2 + 80},${y2 - 60} ${x2},${y2}`;
-        svg += `<path class="edge" d="${d}" marker-end="url(#ar)"/>`;
-        if (lbl) svg += `<text class="elabel" x="${(x1 + x2) / 2 + 3}" y="${(y1 + y2) / 2}">${esc(lbl)}</text>`;
+        const back = y2 <= y1;
+        const d = back ? `M${a.x + W},${a.y + H / 2} C${a.x + W + 70},${a.y + H / 2} ${b.x + W + 70},${b.y + H / 2} ${b.x + W},${b.y + H / 2}` : `M${x1},${y1} C${x1},${(y1 + y2) / 2} ${x2},${(y1 + y2) / 2} ${x2},${y2}`;
+        svg += `<path class="edge ${kind === 'nextError' || kind === 'nextEscalation' ? 'err' : ''} ${back ? 'back' : ''}" d="${d}" marker-end="url(#ar)"/>`;
+        if (lbl) svg += `<text class="elabel" x="${back ? a.x + W + 8 : (x1 + x2) / 2 + 4}" y="${back ? a.y + H / 2 - 4 : (y1 + y2) / 2}">${esc(lbl)}</text>`;
       }
       for (const n of nodes) {
-        const p = pos[n.id], c = NODE_COLORS[n.type] || '#94a3b8';
-        svg += `<g class="gnode ${n.id === selected ? 'sel' : ''}" data-g="${esc(n.id)}"><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" stroke="${c}"/>
-          <text x="${p.x + 8}" y="${p.y + 16}" fill="${c}" font-weight="700">${n.type.toUpperCase()}${n.id === start ? ' ★' : ''}</text>
-          <text x="${p.x + 8}" y="${p.y + 32}" fill="#334155">${esc((n.label || n.id).slice(0, 22))}</text></g>`;
+        const p = pos[n.id], m = meta(n.type);
+        svg += `<g class="gnode ${n.id === selected ? 'sel' : ''}" data-g="${esc(n.id)}">
+          <rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="10" stroke="${m.color}"/>
+          <rect x="${p.x}" y="${p.y}" width="34" height="${H}" rx="10" fill="${m.color}"/><rect x="${p.x + 24}" y="${p.y}" width="10" height="${H}" fill="${m.color}"/>
+          <text x="${p.x + 17}" y="${p.y + H / 2 + 5}" text-anchor="middle" fill="#fff" font-size="14">${esc(m.icon)}</text>
+          <text x="${p.x + 42}" y="${p.y + 18}" fill="${m.color}" font-weight="700" font-size="10">${esc(m.title.toUpperCase())}${n.id === start ? '  ★ START' : ''}</text>
+          <text x="${p.x + 42}" y="${p.y + 33}" fill="#0f172a" font-size="12" font-weight="600">${esc((n.label || n.id).slice(0, 22))}</text>
+          <text x="${p.x + 42}" y="${p.y + 47}" fill="#64748b" font-size="10">${esc(preview(n))}</text></g>
+          <g class="plus" data-plus="${esc(n.id)}"><circle cx="${p.x + W / 2}" cy="${p.y + H + 12}" r="9"/><text x="${p.x + W / 2}" y="${p.y + H + 16}" text-anchor="middle">+</text></g>`;
       }
-      $('#graph').innerHTML = svg + '</svg>';
-      $$('[data-g]').forEach((g) => (g.onclick = () => { selected = g.dataset.g; renderList(); renderGraph(); $('#card_' + CSS.escape(selected))?.scrollIntoView({ block: 'nearest' }); }));
+      if (!nodes.length) svg += `<g class="plus" data-plus=""><circle cx="${width / 2}" cy="40" r="14"/><text x="${width / 2}" y="45" text-anchor="middle">+</text></g>`;
+      $('#canvas').innerHTML = svg + '</svg>';
+      $$('[data-g]').forEach((g) => (g.onclick = (e) => { e.stopPropagation(); selected = g.dataset.g; drawGraph(); renderPanel(); }));
+      $$('[data-plus]').forEach((g) => (g.onclick = (e) => { e.stopPropagation(); typeMenu(e, g.dataset.plus); }));
     }
-    renderList(); renderGraph();
+    function typeMenu(e, afterId) {
+      $('#typeMenu')?.remove();
+      const groups = {}; for (const [t, m] of Object.entries(NODE_META)) (groups[m.group] ||= []).push([t, m]);
+      const menu = document.createElement('div'); menu.id = 'typeMenu'; menu.className = 'type-menu';
+      menu.innerHTML = Object.entries(groups).map(([g, items]) => `<div class="tm-h">${g}</div>${items.map(([t, m]) => `<button data-t="${t}"><span style="color:${m.color}">${m.icon}</span> ${m.title}</button>`).join('')}`).join('');
+      menu.style.left = Math.min(e.clientX, innerWidth - 240) + 'px'; menu.style.top = Math.min(e.clientY, innerHeight - 460) + 'px';
+      document.body.appendChild(menu);
+      const close = () => { menu.remove(); document.removeEventListener('click', close); };
+      setTimeout(() => document.addEventListener('click', close), 0);
+      $$('button', menu).forEach((b) => (b.onclick = () => { close(); addNode(b.dataset.t, afterId); }));
+    }
+    function addNode(type, afterId) {
+      let i = 1; while (byId(`${type}${i}`)) i++;
+      const n = { id: `${type}${i}`, type, label: `${meta(type).title} ${i}`, config: {} };
+      if (type === 'llmRouter') n.config.routes = [];
+      if (type === 'lookup') n.config = { value: '{{input.intent}}', cases: [] };
+      if (type === 'question') n.config = { type: 'text', text: '' };
+      if (type === 'llmPrompt' || type === 'searchExtract') n.config.output = true;
+      const parent = afterId ? byId(afterId) : null;
+      if (parent && (NODE_EDGES[parent.type] || []).includes('next')) {
+        if ((NODE_EDGES[type] || []).includes('next') && parent.next) n.next = parent.next;
+        parent.next = n.id;
+      }
+      if (!nodes.length) flow.startNodeId = n.id;
+      nodes.push(n); selected = n.id; mark(); drawGraph(); renderPanel();
+    }
 
-    $('#startNode').onchange = (e) => { flow.startNodeId = e.target.value; mark(); renderGraph(); };
-    $('#flowName').onchange = mark;
-    $('#addNode').onclick = () => {
-      const type = $('#addType').value; let i = 1; while (nodes.some((n) => n.id === `${type}${i}`)) i++;
-      const n = { id: `${type}${i}`, type, label: `${type}${i}`, config: type === 'llmRouter' ? { routes: [] } : {} };
-      if (selected) { const s = nodes.find((x) => x.id === selected); if (s && (NODE_EDGES[s.type] || []).includes('next') && !s.next) s.next = n.id; }
-      nodes.push(n); selected = n.id; mark(); renderList(); renderGraph();
-    };
-    const save = async () => { const f = await api('PUT', '/flows/' + id, { name: $('#flowName').value, startNodeId: flow.startNodeId, nodes }); flow.name = f.name; dirty = false; $('#save').textContent = 'Save'; toast('Flow saved'); };
+    // ---------- Node editor panel ----------
+    function fieldHtml(n, f) {
+      const c = n.config || {};
+      if (f.when && !f.when(c)) return '';
+      const v = c[f.k] ?? f.default;
+      const at = `data-k="${f.k}" data-t="${f.type}"`;
+      switch (f.type) {
+        case 'textarea': return `<label>${f.label}<textarea ${at}>${esc(v ?? '')}</textarea></label>`;
+        case 'code': return `<label>${f.label}<textarea class="code" style="min-height:180px" spellcheck="false" ${at}>${esc(v ?? '')}</textarea></label>`;
+        case 'number': return `<label>${f.label}<input type="number" ${at} value="${esc(v ?? '')}"></label>`;
+        case 'select': { const os = typeof f.options === 'function' ? f.options() : f.options; return `<label>${f.label}<select ${at}>${os.map((o) => `<option ${o === (v || os[0]) ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`; }
+        case 'csv': return `<label>${f.label}<input ${at} value="${esc((v || []).join(', '))}"></label>`;
+        case 'json': return `<label>${f.label}<textarea class="code" ${at}>${esc(v ? JSON.stringify(v, null, 2) : '')}</textarea></label>`;
+        case 'rich': return `<label>${f.label} <span class="hint">insert:</span> ${Object.keys(RICH_TEMPLATES).map((k) => `<button class="btn xs" data-rich="${k}">${k}</button>`).join(' ')}${v ? ' <button class="btn xs danger" data-rich="">clear</button>' : ''}<textarea class="code" style="min-height:${v ? 150 : 40}px" ${at} placeholder="{ &quot;type&quot;: &quot;buttons&quot;, … }">${esc(v ? JSON.stringify(v, null, 2) : '')}</textarea></label>`;
+        case 'bool': return `<label class="chk"><input type="checkbox" ${at} ${v ? 'checked' : ''}>${f.label}</label>`;
+        case 'agent': return `<label>${f.label}<select ${at}>${opt(agents, v)}</select></label>`;
+        case 'flow': return `<label>${f.label}<select ${at}>${opt(flows.filter((x) => x.id !== flow.id || f.k === 'flowId'), v)}</select></label>`;
+        case 'edge': return `<label>${f.label}<select ${at}>${edgeOptions(v)}</select></label>`;
+        case 'stores': return `<div class="fld"><b class="small">${f.label}</b><div class="chips">${stores.map((s) => `<label class="chip"><input type="checkbox" data-store="${esc(s.id)}" ${(v || []).includes(s.id) ? 'checked' : ''}>${esc(s.name)}</label>`).join('') || '<span class="muted small">No knowledge stores</span>'}</div></div>`;
+        case 'routes': return `<div class="fld"><b class="small">Routes</b> <span class="muted small">label · examples · go to</span>${(v || []).map((r, i) => `<div class="route-row"><input data-li="routes" data-i="${i}" data-rk="label" value="${esc(r.label)}" placeholder="label"><input data-li="routes" data-i="${i}" data-rk="examples" value="${esc(r.examples || '')}" placeholder="examples"><select data-li="routes" data-i="${i}" data-rk="next">${edgeOptions(r.next)}</select><button class="btn xs danger" data-del-li="routes" data-i="${i}">×</button></div>`).join('')}<button class="btn xs" data-add-li="routes">+ route</button></div>`;
+        case 'cases': return `<div class="fld"><b class="small">Cases</b> <span class="muted small">value · go to</span>${(v || []).map((r, i) => `<div class="route-row two"><input data-li="cases" data-i="${i}" data-rk="value" value="${esc(r.value)}" placeholder="value (e.g. intent name)"><select data-li="cases" data-i="${i}" data-rk="next">${edgeOptions(r.next)}</select><button class="btn xs danger" data-del-li="cases" data-i="${i}">×</button></div>`).join('')}<button class="btn xs" data-add-li="cases">+ case</button>${f.k === 'cases' && flow.intents.length ? `<button class="btn xs" data-cases-from-intents>+ all intents</button>` : ''}</div>`;
+        default: return `<label>${f.label}<input ${at} value="${esc(v ?? '')}"></label>`;
+      }
+    }
+    function renderPanel() {
+      const n = byId(selected);
+      if (!n) { $('#panel').innerHTML = `<div class="empty small">Select a node to edit it.<br><br>Click <b>+</b> under a node to insert a new one.</div>`; return; }
+      const m = meta(n.type);
+      $('#panel').innerHTML = `<div class="np-hd" style="border-color:${m.color}"><span class="np-ic" style="background:${m.color}">${m.icon}</span><div style="flex:1"><div class="np-ty" style="color:${m.color}">${m.title}</div><input id="np_label" value="${esc(n.label || '')}" placeholder="Label"></div><button class="btn xs" id="np_close">×</button></div>
+        <div class="np-body">
+          ${(NODE_SCHEMA[n.type] || []).map((f) => fieldHtml(n, f)).join('')}
+          ${(NODE_EDGES[n.type] || []).length ? `<div class="np-sec">Connections</div>${NODE_EDGES[n.type].map((e) => `<label>${e === 'next' ? 'Next' : EDGE_LABEL[e]} →<select data-edge="${e}">${edgeOptions(n[e])}</select></label>`).join('')}` : ''}
+          <div class="np-sec">Advanced</div>
+          <label>Node id <span class="hint">used in Go To / connections</span><input id="np_id" value="${esc(n.id)}"></label>
+          <div class="row"><button class="btn sm" id="np_start" ${flow.startNodeId === n.id ? 'disabled' : ''}>★ Set as start</button><button class="btn sm" id="np_dup">Duplicate</button><button class="btn sm danger" id="np_del">Delete</button></div>
+        </div>`;
+      const P = $('#panel');
+      const refresh = () => { mark(); drawGraph(); };
+      $('#np_close').onclick = () => { selected = null; drawGraph(); renderPanel(); };
+      $('#np_label').oninput = (e) => { n.label = e.target.value; refresh(); };
+      $$('[data-k]', P).forEach((el) => (el.onchange = () => {
+        const t = el.dataset.t; let v = el.type === 'checkbox' ? el.checked : el.value;
+        if (t === 'csv') v = v.split(',').map((s) => s.trim()).filter(Boolean);
+        if (t === 'number') v = v === '' ? undefined : Number(v);
+        if (t === 'json' || t === 'rich') { try { v = v.trim() ? JSON.parse(v) : undefined; } catch { return toast('Invalid JSON', true); } }
+        n.config[el.dataset.k] = v; refresh();
+        if (el.dataset.k === 'type') renderPanel();
+      }));
+      $$('[data-rich]', P).forEach((b) => (b.onclick = () => { n.config.richMedia = b.dataset.rich ? JSON.parse(JSON.stringify(RICH_TEMPLATES[b.dataset.rich])) : undefined; refresh(); renderPanel(); }));
+      $$('[data-store]', P).forEach((el) => (el.onchange = () => { n.config.storeIds = $$('[data-store]:checked', P).map((x) => x.dataset.store); refresh(); }));
+      $$('[data-edge]', P).forEach((el) => (el.onchange = () => { n[el.dataset.edge] = el.value || undefined; refresh(); }));
+      $$('[data-li]', P).forEach((el) => (el.onchange = () => { n.config[el.dataset.li][el.dataset.i][el.dataset.rk] = el.value; refresh(); }));
+      $$('[data-add-li]', P).forEach((b) => (b.onclick = () => { (n.config[b.dataset.addLi] ||= []).push(b.dataset.addLi === 'routes' ? { label: 'new_intent', examples: '', next: '' } : { value: '', next: '' }); refresh(); renderPanel(); }));
+      $$('[data-del-li]', P).forEach((b) => (b.onclick = () => { n.config[b.dataset.delLi].splice(Number(b.dataset.i), 1); refresh(); renderPanel(); }));
+      $('[data-cases-from-intents]', P) && ($('[data-cases-from-intents]', P).onclick = () => { const have = new Set((n.config.cases || []).map((c) => c.value)); for (const it of flow.intents) if (!have.has(it.name)) (n.config.cases ||= []).push({ value: it.name, next: '' }); refresh(); renderPanel(); });
+      $('#np_start').onclick = () => { flow.startNodeId = n.id; refresh(); renderPanel(); };
+      $('#np_dup').onclick = () => { let i = 1; while (byId(`${n.id}_${i}`)) i++; const c = JSON.parse(JSON.stringify(n)); c.id = `${n.id}_${i}`; c.label = `${n.label || n.id} (copy)`; delete c.next; nodes.push(c); selected = c.id; refresh(); renderPanel(); };
+      $('#np_del').onclick = () => {
+        if (!confirm('Delete this node?')) return;
+        const nid = n.id; const nextOf = n.next;
+        nodes = nodes.filter((x) => x.id !== nid);
+        for (const x of nodes) {
+          for (const e of ['next', 'nextTrue', 'nextFalse', 'nextError', 'nextEscalation', 'nextNotFound']) if (x[e] === nid) x[e] = e === 'next' && nextOf ? nextOf : undefined;
+          for (const k of ['fallback', 'default']) if (x.config?.[k] === nid) delete x.config[k];
+          for (const r of [...(x.config?.routes || []), ...(x.config?.cases || [])]) if (r.next === nid) r.next = '';
+        }
+        if (flow.startNodeId === nid) flow.startNodeId = nodes[0]?.id;
+        selected = null; refresh(); renderPanel();
+      };
+      $('#np_id').onchange = (e) => {
+        const old = n.id, nu = e.target.value.trim().replace(/[^\w-]/g, '_');
+        if (!nu || byId(nu)) { toast('Id must be unique', true); e.target.value = old; return; }
+        for (const x of nodes) {
+          if (x.id === old) x.id = nu;
+          for (const k of ['next', 'nextTrue', 'nextFalse', 'nextError', 'nextEscalation', 'nextNotFound']) if (x[k] === old) x[k] = nu;
+          for (const k of ['fallback', 'default']) if (x.config?.[k] === old) x.config[k] = nu;
+          for (const r of [...(x.config?.routes || []), ...(x.config?.cases || [])]) if (r.next === old) r.next = nu;
+        }
+        if (flow.startNodeId === old) flow.startNodeId = nu;
+        selected = nu; refresh(); renderPanel();
+      };
+    }
+
+    // ---------- NLU tab ----------
+    function renderNlu() {
+      $('#tabBody').innerHTML = `<div class="grid" style="grid-template-columns:1fr 360px">
+        <div class="card"><div class="row"><h2 style="flex:1;margin:0">Intents</h2><button class="btn sm" id="addIntent">+ Intent</button></div>
+          <p class="muted small">Each user message is matched against these intents. Use <code>{{input.intent}}</code> in a Lookup or If node, or a Question of type <i>intent</i>.</p>
+          <div id="intents">${flow.intents.map((it, i) => `<div class="intent"><div class="row"><input data-in="${i}" data-ik="name" value="${esc(it.name)}" placeholder="intent_name" style="font-weight:600"><button class="btn xs danger" data-del-in="${i}">×</button></div>
+            <label class="small">Example sentences (one per line)<textarea data-in="${i}" data-ik="examples" style="min-height:90px">${esc((it.examples || []).join('\n'))}</textarea></label></div>`).join('') || '<p class="muted">No intents yet.</p>'}</div></div>
+        <div>
+          <div class="card"><h2>Try it</h2><div class="row"><input id="nluText" placeholder="e.g. book brakes for my Honda next friday"><button class="btn" id="nluTry">Test</button></div><pre class="code small" id="nluOut">Save first, then test.</pre></div>
+          <div class="card"><h2>Settings</h2>
+            <label>Mode<select id="nluMode"><option value="lexical" ${flow.nlu.mode !== 'llm' ? 'selected' : ''}>Lexical (fast, offline)</option><option value="llm" ${flow.nlu.mode === 'llm' ? 'selected' : ''}>LLM classifier</option></select></label>
+            <label>LLM from agent (LLM mode)<select id="nluAgent">${opt(agents, flow.nlu.agentId)}</select></label>
+            <label>Score threshold (lexical)<input id="nluTh" type="number" step="0.05" min="0" max="1" value="${flow.nlu.threshold ?? 0.4}"></label></div>
+          <div class="card"><h2>Lexicons</h2><p class="muted small">Custom slots available as <code>{{input.slots.NAME}}</code>. System slots: ${META.systemSlots.join(', ')}.</p>
+            <div class="chips">${lexicons.map((l) => `<label class="chip"><input type="checkbox" data-lex="${esc(l.id)}" ${flow.lexiconIds.includes(l.id) ? 'checked' : ''}>${esc(l.name)}</label>`).join('') || '<span class="muted small">None — create one under Lexicons.</span>'}</div></div>
+        </div></div>`;
+      $$('[data-in]').forEach((el) => (el.onchange = () => { const it = flow.intents[el.dataset.in]; it[el.dataset.ik] = el.dataset.ik === 'examples' ? el.value.split('\n').map((s) => s.trim()).filter(Boolean) : el.value.trim().replace(/\s+/g, '_'); mark(); }));
+      $$('[data-del-in]').forEach((b) => (b.onclick = () => { flow.intents.splice(Number(b.dataset.delIn), 1); mark(); renderNlu(); }));
+      $('#addIntent').onclick = () => { flow.intents.push({ name: `intent_${flow.intents.length + 1}`, examples: [] }); mark(); renderNlu(); };
+      $$('[data-lex]').forEach((el) => (el.onchange = () => { flow.lexiconIds = $$('[data-lex]:checked').map((x) => x.dataset.lex); mark(); }));
+      $('#nluMode').onchange = (e) => { flow.nlu.mode = e.target.value; mark(); };
+      $('#nluAgent').onchange = (e) => { flow.nlu.agentId = e.target.value || undefined; mark(); };
+      $('#nluTh').onchange = (e) => { flow.nlu.threshold = Number(e.target.value); mark(); };
+      const tryIt = safe(async () => { if (dirty) await save(); const r = await api('POST', `/flows/${id}/nlu`, { text: $('#nluText').value }); $('#nluOut').textContent = JSON.stringify(r, null, 2); });
+      $('#nluTry').onclick = tryIt; $('#nluText').onkeydown = (e) => { if (e.key === 'Enter') tryIt(); };
+    }
+
+    // ---------- Settings tab ----------
+    function renderSettings() {
+      $('#tabBody').innerHTML = `<div class="card" style="max-width:720px"><h2>Flow settings</h2>
+        <label>Name<input id="fs_name" value="${esc(flow.name)}"></label>
+        <label>Description<textarea id="fs_desc">${esc(flow.description || '')}</textarea></label>
+        <label>Start node<select id="fs_start">${nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === flow.startNodeId ? 'selected' : ''}>${esc(n.label || n.id)}</option>`).join('')}</select></label>
+        <label>Nodes (JSON) <span class="hint">advanced: copy/paste nodes between flows</span><textarea id="fs_json" class="code" style="min-height:220px">${esc(JSON.stringify(nodes, null, 2))}</textarea></label>
+        <div class="row"><button class="btn" id="fs_apply">Apply JSON</button><span class="sp"></span><button class="btn danger" id="fs_del">Delete flow</button></div></div>`;
+      $('#fs_name').onchange = (e) => { flow.name = e.target.value; $('#fTitle').textContent = flow.name; mark(); };
+      $('#fs_desc').onchange = (e) => { flow.description = e.target.value; mark(); };
+      $('#fs_start').onchange = (e) => { flow.startNodeId = e.target.value; mark(); };
+      $('#fs_apply').onclick = () => { try { const v = JSON.parse($('#fs_json').value); if (!Array.isArray(v)) throw 0; nodes = v; selected = null; mark(); toast('Nodes replaced — remember to Save'); } catch { toast('Invalid JSON array', true); } };
+      $('#fs_del').onclick = safe(async () => { if (!confirm('Delete this flow?')) return; dirty = false; await api('DELETE', '/flows/' + id); go('/flows'); });
+    }
+
+    const show = () => { $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab)); ({ chart: renderChart, nlu: renderNlu, settings: renderSettings })[tab](); };
+    $$('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; show(); }));
+    show();
+
+    const save = async () => { await api('PUT', '/flows/' + id, { name: flow.name, description: flow.description, startNodeId: flow.startNodeId, nodes, intents: flow.intents, lexiconIds: flow.lexiconIds, nlu: flow.nlu }); dirty = false; $('#save').textContent = 'Save'; toast('Flow saved'); };
     $('#save').onclick = safe(save);
     $('#test').onclick = safe(async () => { await save(); openPlayground({ type: 'flow', id }); });
-    $('#del').onclick = safe(async () => { if (!confirm('Delete this flow?')) return; await api('DELETE', '/flows/' + id); go('/flows'); });
-    $('#json').onclick = () => {
-      const txt = prompt('Edit flow nodes as JSON (paste to replace):', JSON.stringify(nodes));
-      if (txt == null) return; try { const v = JSON.parse(txt); if (!Array.isArray(v)) throw 0; nodes = v; selected = null; mark(); renderList(); renderGraph(); } catch { toast('Invalid JSON array', true); }
-    };
     const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', beforeUnload);
-    cleanup = () => window.removeEventListener('beforeunload', beforeUnload);
+    cleanup = () => { window.removeEventListener('beforeunload', beforeUnload); $('#typeMenu')?.remove(); };
   }
+
+  // ---------------- lexicons ----------------
+  VIEWS.lexicons = async (id) => {
+    const lexs = await api('GET', '/lexicons');
+    const cur = lexs.find((l) => l.id === id) || lexs[0];
+    view().innerHTML = `<div class="page-hd"><h1>Lexicons</h1><span class="muted">Keyphrases → custom slots, e.g. "brakes" → SERVICE = Brake inspection</span><span class="sp"></span><button class="btn primary" id="newLex">+ New lexicon</button></div>
+      <div class="grid" style="grid-template-columns:240px 1fr"><div class="card inbox-list">${lexs.map((l) => `<div class="item ${l.id === cur?.id ? 'sel' : ''}" data-l="${esc(l.id)}"><b>${esc(l.name)}</b><div class="muted small">${(l.entries || []).length} keyphrases</div></div>`).join('') || '<span class="muted">No lexicons</span>'}</div>
+      ${cur ? `<div class="card"><div class="row"><input id="lx_name" value="${esc(cur.name)}" style="font-weight:600"><button class="btn danger sm" id="lx_del">Delete</button><button class="btn primary" id="lx_save">Save</button></div>
+        <table style="margin-top:10px"><tr><th>Keyphrase (value)</th><th>Slot</th><th>Synonyms (comma separated)</th><th></th></tr><tbody id="lx_rows">${(cur.entries || []).map((e) => `<tr><td><input class="lx-k" value="${esc(e.keyphrase)}"></td><td><input class="lx-s" value="${esc(e.slot)}" style="text-transform:uppercase"></td><td><input class="lx-y" value="${esc((e.synonyms || []).join(', '))}"></td><td><button class="btn xs danger lx-x">×</button></td></tr>`).join('')}</tbody></table>
+        <div class="row" style="margin-top:8px"><button class="btn sm" id="lx_add">+ Keyphrase</button><span class="muted small">Attach the lexicon to a flow in Flow → NLU. Values appear in <code>{{input.slots.SLOT}}</code>.</span></div></div>` : '<div class="card empty">Create a lexicon to detect product names, services, brands…</div>'}</div>`;
+    $$('[data-l]').forEach((el) => (el.onclick = () => go('/lexicons/' + el.dataset.l)));
+    $('#newLex').onclick = safe(async () => { const name = prompt('Lexicon name'); if (!name) return; const l = await api('POST', '/lexicons', { name, entries: [] }); go('/lexicons/' + l.id); });
+    if (!cur) return;
+    const bindX = () => $$('.lx-x').forEach((b) => (b.onclick = () => b.closest('tr').remove()));
+    bindX();
+    $('#lx_add').onclick = () => { $('#lx_rows').insertAdjacentHTML('beforeend', '<tr><td><input class="lx-k"></td><td><input class="lx-s" style="text-transform:uppercase"></td><td><input class="lx-y"></td><td><button class="btn xs danger lx-x">×</button></td></tr>'); bindX(); };
+    $('#lx_save').onclick = safe(async () => {
+      const entries = $$('#lx_rows tr').map((tr) => ({ keyphrase: $('.lx-k', tr).value.trim(), slot: $('.lx-s', tr).value.trim().toUpperCase().replace(/\s+/g, '_'), synonyms: $('.lx-y', tr).value.split(',').map((s) => s.trim()).filter(Boolean) })).filter((e) => e.keyphrase && e.slot);
+      await api('PUT', '/lexicons/' + cur.id, { name: $('#lx_name').value.trim(), entries }); toast('Lexicon saved'); route();
+    });
+    $('#lx_del').onclick = safe(async () => { if (!confirm('Delete lexicon?')) return; await api('DELETE', '/lexicons/' + cur.id); go('/lexicons'); });
+  };
+
+  // ---------------- contact profiles ----------------
+  VIEWS.profiles = async (id) => {
+    if (id) {
+      const p = await api('GET', '/profiles/' + id);
+      view().innerHTML = `<div class="page-hd"><a href="#/profiles">← Contact Profiles</a><h1>${esc(p.data.firstName || p.userId)}</h1><span class="sp"></span><button class="btn danger" id="pd">Delete profile</button><button class="btn primary" id="ps">Save</button></div>
+        <div class="grid g2"><div class="card"><h2>Profile data</h2><p class="muted small">Available in flows as <code>{{profile.field}}</code>; written by Update Profile nodes and Question nodes ("store in contact profile").</p>
+          <textarea id="pdata" class="code" style="min-height:260px">${esc(JSON.stringify(p.data, null, 2))}</textarea>
+          <table style="margin-top:10px"><tr><td class="muted">User id</td><td>${esc(p.userId)}</td></tr><tr><td class="muted">Channels</td><td>${esc((p.channels || []).join(', '))}</td></tr><tr><td class="muted">Conversations</td><td>${p.conversations || 0}</td></tr><tr><td class="muted">Last seen</td><td>${fmt(p.lastSeen)}</td></tr></table></div>
+        <div class="card"><h2>Conversations</h2><table>${p.conversationList.map((c) => `<tr class="click" data-c="${esc(c.id)}"><td><span class="pill">${esc(c.channel)}</span></td><td><span class="pill ${c.status}">${c.status}</span></td><td class="small">${esc((c.lastMessage?.text || '').slice(0, 60))}</td><td class="muted">${ago(c.updatedAt)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></div></div>`;
+      $$('[data-c]').forEach((tr) => (tr.onclick = () => go('/conversations/' + tr.dataset.c)));
+      $('#ps').onclick = safe(async () => { let data; try { data = JSON.parse($('#pdata').value); } catch { return toast('Invalid JSON', true); } await api('PUT', '/profiles/' + id, { data }); toast('Profile saved'); });
+      $('#pd').onclick = safe(async () => { if (!confirm('Delete this contact profile (GDPR erase)?')) return; await api('DELETE', '/profiles/' + id); go('/profiles'); });
+      return;
+    }
+    const q = sessionStorage.getItem('mcb_prof_q') || '';
+    const rows = await api('GET', '/profiles?q=' + encodeURIComponent(q));
+    view().innerHTML = `<div class="page-hd"><h1>Contact Profiles</h1><span class="muted">Persistent memory about each user across conversations</span><span class="sp"></span><input id="pq" placeholder="Search…" value="${esc(q)}" style="width:220px;margin:0"></div>
+      <div class="card"><table><tr><th>Name</th><th>Email</th><th>Channels</th><th>Data</th><th>Conversations</th><th>Last seen</th></tr>
+      ${rows.map((p) => `<tr class="click" data-id="${esc(p.id)}"><td><b>${esc(p.data.firstName || '—')}</b><div class="muted small">${esc(p.userId)}</div></td><td>${esc(p.data.email || '')}</td><td>${esc((p.channels || []).join(', '))}</td><td class="small muted">${esc(Object.keys(p.data).join(', '))}</td><td>${p.conversations || 0}</td><td class="muted">${ago(p.lastSeen)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No profiles yet</td></tr>'}</table></div>`;
+    $$('tr[data-id]').forEach((tr) => (tr.onclick = () => go('/profiles/' + tr.dataset.id)));
+    $('#pq').onkeydown = (e) => { if (e.key === 'Enter') { sessionStorage.setItem('mcb_prof_q', e.target.value); route(); } };
+  };
 
   // ---------------- knowledge ----------------
   VIEWS.knowledge = async (id) => {
@@ -410,7 +605,18 @@
   };
 
   // ---------------- transcript helper ----------------
-  const transcript = (msgs) => msgs.map((m) => `<div class="msg ${esc(m.role)}">${m.role === 'liveAgent' ? `<b class="small">${esc(m.data?.agentName || 'Agent')}: </b>` : ''}${esc(m.text)}${m.data?.quickReplies ? `<div class="qrs">${m.data.quickReplies.map((q) => `<button disabled>${esc(q)}</button>`).join('')}</div>` : ''}<div class="meta">${esc(m.role)} · ${new Date(m.ts).toLocaleTimeString()}</div></div>`).join('');
+  const btnLabels = (rm) => rm.type === 'buttons' ? rm.buttons || [] : rm.type === 'gallery' ? (rm.items || []).flatMap((i) => (i.buttons || []).map((b) => ({ ...b, title: b.payload || b.title }))) : rm.type === 'list' ? (rm.items || []).filter((i) => i.button).map((i) => ({ ...i.button, title: i.button.payload || i.title })) : [];
+  function richHtml(rm, interactive) {
+    if (!rm) return '';
+    const btn = (b) => b.type === 'url' ? `<a class="rbtn" href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)} ↗</a>` : `<button type="button" class="rbtn" ${interactive ? `data-qr="${esc(b.payload || b.title)}"` : 'disabled'}>${esc(b.title)}</button>`;
+    if (rm.type === 'gallery') return `<div class="rgal">${(rm.items || []).map((i) => `<div class="rcard"><b>${esc(i.title)}</b><div class="small muted">${esc(i.subtitle || '')}</div>${(i.buttons || []).map(btn).join('')}</div>`).join('')}</div>`;
+    if (rm.type === 'list') return `<div class="rlist">${rm.header ? `<b>${esc(rm.header)}</b>` : ''}${(rm.items || []).map((i) => `<div>${esc(i.title)} <span class="small muted">${esc(i.subtitle || '')}</span> ${i.button ? btn(i.button) : ''}</div>`).join('')}</div>`;
+    if (rm.type === 'buttons') return `<div class="qrs">${(rm.buttons || []).map(btn).join('')}</div>`;
+    if (rm.type === 'image') return `<div class="small muted">🖼 ${esc(rm.alt || rm.url)}</div>`;
+    if (rm.type === 'datePicker') return interactive ? `<div class="row" style="margin-top:4px"><input type="date" class="rdate"><button type="button" class="rbtn rdate-ok">${esc(rm.buttonText || 'Select')}</button></div>` : `<div class="small muted">📅 date picker</div>`;
+    return '';
+  }
+  const transcript = (msgs) => msgs.map((m) => `<div class="msg ${esc(m.role)}">${m.role === 'liveAgent' ? `<b class="small">${esc(m.data?.agentName || 'Agent')}: </b>` : ''}${esc(m.text)}${richHtml(m.data?.richMedia, false)}${m.data?.quickReplies ? `<div class="qrs">${m.data.quickReplies.map((q) => `<button disabled>${esc(q)}</button>`).join('')}</div>` : ''}${m.data?.sources ? `<div class="small muted">📚 ${m.data.sources.map((x) => esc(x.title)).join(', ')}</div>` : ''}<div class="meta">${esc(m.role)} · ${new Date(m.ts).toLocaleTimeString()}${m.nlu?.intent ? ` · <span class="pill intent">${esc(m.nlu.intent)} ${m.nlu.score ?? ''}</span>` : ''}${m.nlu?.slots?.length ? ` · slots: ${esc(m.nlu.slots.join(', '))}` : ''}</div></div>`).join('');
 
   // ---------------- live inbox ----------------
   VIEWS.inbox = async (id) => {
@@ -501,8 +707,9 @@
   }
   const pgAdd = (role, text, data) => {
     const log = $('#pgLog');
-    log.insertAdjacentHTML('beforeend', `<div class="msg ${role}">${esc(text)}${data?.quickReplies ? `<div class="qrs">${data.quickReplies.map((q) => `<button type="button" data-qr="${esc(q)}">${esc(q)}</button>`).join('')}</div>` : ''}</div>`);
+    log.insertAdjacentHTML('beforeend', `<div class="msg ${role}">${esc(text)}${richHtml(data?.richMedia, true)}${data?.quickReplies ? `<div class="qrs">${data.quickReplies.map((q) => `<button type="button" data-qr="${esc(q)}">${esc(q)}</button>`).join('')}</div>` : ''}${data?.sources ? `<div class="small muted">📚 ${data.sources.map((x) => esc(x.title)).join(', ')}</div>` : ''}</div>`);
     $$('[data-qr]', log).forEach((b) => (b.onclick = () => pgSend(b.dataset.qr)));
+    $$('.rdate-ok', log).forEach((b) => (b.onclick = () => { const v = b.previousElementSibling.value; if (v) pgSend(v); }));
     log.scrollTop = log.scrollHeight;
   };
   const pgSend = safe(async (text) => {
@@ -510,6 +717,7 @@
     pgAdd('user', text);
     const r = await api('POST', '/playground', { target: { type, id }, sessionId: pgSession, text });
     r.outputs.forEach((o) => pgAdd('bot', o.text, o.data));
+    if (r.nlu) $('#pgNlu').textContent = `intent: ${r.nlu.intent || '—'} (${r.nlu.score ?? 0})  slots: ${Object.keys(r.nlu.slots || {}).join(', ') || '—'}`;
     if (r.status !== 'bot') pgAdd('system', `Status: ${r.status} — reply from the Live Inbox`);
     $('#pgCtx').textContent = JSON.stringify(r.context, null, 2);
     $('#pgTrace').textContent = JSON.stringify(r.trace, null, 2);
