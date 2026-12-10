@@ -1,0 +1,116 @@
+// Conversation orchestrator: routes inbound messages to the bot (flow or agent)
+// or to the live-agent inbox, records transcripts and publishes events.
+const store = require('../store');
+const { bus } = require('../bus');
+const { runFlow } = require('./flowEngine');
+const { runAgent } = require('./agentRunner');
+
+const MAX_MESSAGES = 1000;
+
+function findOrCreate({ endpoint, channel, externalId, userId, profile }) {
+  let conv = store.list('conversations', (c) => c.endpointId === endpoint.id && c.externalId === externalId)
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
+  if (!conv) {
+    conv = store.insert('conversations', {
+      endpointId: endpoint.id, channel: channel || endpoint.channel, externalId, userId: userId || externalId,
+      profile: profile || {}, target: endpoint.target, status: 'bot', context: {}, state: {}, agentMemory: {},
+      messages: [], trace: [], handover: null, rating: null,
+    }, 'conv');
+    bus.emit('conversation', { type: 'created', conversation: summary(conv) });
+  }
+  return conv;
+}
+
+function addMessage(conv, msg) {
+  const m = { id: store.newId('msg'), ts: store.now(), ...msg };
+  conv.messages.push(m);
+  if (conv.messages.length > MAX_MESSAGES) conv.messages.splice(0, conv.messages.length - MAX_MESSAGES);
+  store.touch(conv);
+  bus.emit('message', { conversationId: conv.id, endpointId: conv.endpointId, channel: conv.channel, message: m });
+  return m;
+}
+
+function summary(c) {
+  const last = c.messages[c.messages.length - 1];
+  return {
+    id: c.id, endpointId: c.endpointId, channel: c.channel, userId: c.userId, status: c.status,
+    target: c.target, handover: c.handover, messageCount: c.messages.length,
+    lastMessage: last ? { role: last.role, text: last.text, ts: last.ts } : null, createdAt: c.createdAt, updatedAt: c.updatedAt,
+  };
+}
+
+function startHandover(conv, control = {}) {
+  conv.status = 'handover';
+  conv.handoverCount = (conv.handoverCount || 0) + 1;
+  conv.handover = { requestedAt: store.now(), reason: control.reason || '', summary: control.summary || '', assignee: null };
+  addMessage(conv, { role: 'system', text: `Handover requested${control.reason ? `: ${control.reason}` : ''}` });
+  bus.emit('conversation', { type: 'handover', conversation: summary(conv) });
+}
+
+async function runBot(conv, input) {
+  const target = conv.target || {};
+  if (target.type === 'flow') {
+    const flow = store.get('flows', target.id);
+    if (!flow) throw new Error('Flow not found');
+    const r = await runFlow({ flow, conversation: conv, input });
+    return { outputs: r.outputs, control: r.control, trace: r.trace };
+  }
+  if (target.type === 'agent') {
+    const agent = store.get('agents', target.id);
+    if (!agent) throw new Error('AI Agent not found');
+    const r = await runAgent({ agent, conversation: conv, userText: input.text });
+    return { outputs: r.outputs.map((text) => ({ text })), control: r.control, trace: r.trace };
+  }
+  throw new Error('Endpoint has no target');
+}
+
+/**
+ * Process one inbound user message.
+ * @returns {Promise<{conversation, outputs: Array<{text,data}>}>}
+ */
+async function handleInbound({ endpoint, externalId, userId, text, data, profile, channel }) {
+  const conv = findOrCreate({ endpoint, channel, externalId, userId, profile });
+  // keep target in sync with endpoint config for new turns
+  conv.target = endpoint.target;
+  if (conv.status === 'closed') { conv.status = 'bot'; conv.state = {}; conv.handover = null; }
+  addMessage(conv, { role: 'user', text: String(text || ''), data: data || undefined });
+
+  if (conv.status === 'handover' || conv.status === 'human') {
+    bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
+    return { conversation: conv, outputs: [] };
+  }
+
+  const outputs = [];
+  try {
+    const r = await runBot(conv, { text: String(text || ''), data });
+    for (const o of r.outputs) { addMessage(conv, { role: 'bot', text: o.text, data: o.data }); outputs.push(o); }
+    if (r.trace?.length) { conv.trace.push({ ts: store.now(), steps: r.trace }); if (conv.trace.length > 100) conv.trace.splice(0, conv.trace.length - 100); }
+    if (r.control?.type === 'handover') startHandover(conv, r.control);
+  } catch (e) {
+    console.error('[bot error]', e.message);
+    const fallback = endpoint.config?.errorMessage || "Sorry, something went wrong on my side. Please try again in a moment.";
+    addMessage(conv, { role: 'bot', text: fallback, data: { error: true } });
+    conv.trace.push({ ts: store.now(), steps: [{ type: 'error', error: e.message }] });
+    outputs.push({ text: fallback });
+  }
+  store.touch(conv);
+  bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
+  return { conversation: conv, outputs };
+}
+
+// ----- live agent actions -----
+function liveReply(conv, text, agentName = 'Agent') {
+  if (conv.status === 'handover') { conv.status = 'human'; conv.handover = { ...(conv.handover || {}), assignee: agentName, acceptedAt: store.now() }; }
+  const m = addMessage(conv, { role: 'liveAgent', text, data: { agentName } });
+  bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
+  return m;
+}
+function setStatus(conv, status, note) {
+  conv.status = status;
+  if (status === 'bot') { conv.state = {}; conv.handover = null; }
+  if (note) addMessage(conv, { role: 'system', text: note });
+  store.touch(conv);
+  bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
+}
+
+module.exports = { handleInbound, liveReply, setStatus, summary, startHandover, addMessage };

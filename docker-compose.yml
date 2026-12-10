@@ -1,0 +1,11 @@
+services:
+  mychatbot:
+    build: .
+    ports: ["3000:3000"]
+    env_file: .env
+    environment:
+      DATA_FILE: /data/db.json
+    volumes: ["mychatbot-data:/data"]
+    restart: unless-stopped
+volumes:
+  mychatbot-data:
