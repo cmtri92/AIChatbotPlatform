@@ -50,8 +50,23 @@ function seedDemo(projectId) {
       name: 'check_order_status', type: 'http', description: 'Look up the status of a parts order by order number',
       parameters: { type: 'object', properties: { orderNumber: { type: 'string', description: 'Numeric order number' } }, required: ['orderNumber'] },
       config: { method: 'GET', url: '{{system.baseUrl}}/mock/orders/{{args.orderNumber}}' },
+    }, {
+      name: 'autocare', type: 'mcp', description: 'AutoCare workshop systems (recalls, free slots) via MCP',
+      config: { url: '{{system.baseUrl}}/mock/mcp', headers: {}, allowedTools: [] },
     }],
+    handoverQueue: 'service-advisors',
   }, 'agent');
+
+  const kai = ins('agents', {
+    name: 'Kai', role: 'warranty claims specialist for AutoCare',
+    persona: 'Calm, precise and empathetic. Explains warranty rules clearly.',
+    instructions: 'Help customers with warranty questions and repairs that failed again. Use knowledge_search for the warranty policy (12 months / 20,000 km, invoice number required). If the customer wants to file a claim, tell them to type "warranty claim" to open the claim form. Hand over to a human for disputes.',
+    handoffDescription: 'Use for warranty questions, repeat repairs, defective parts and claims.',
+    llm: { provider: process.env.DEFAULT_LLM_PROVIDER || 'mock', model: process.env.DEFAULT_LLM_MODEL || '', temperature: 0.2 },
+    knowledgeStoreIds: [ks.id], handoverEnabled: true, handoverQueue: 'warranty', maxSteps: 6, memoryWindow: 30, tools: [],
+    guardrails: { blockedPhrases: [], blockedMessage: '' },
+  }, 'agent');
+  store.update('agents', agent.id, { handoffAgentIds: [kai.id] });
 
   const lex = ins('lexicons', {
     name: 'AutoCare Services & Brands', description: 'Custom slots: SERVICE and CAR_BRAND',
@@ -120,19 +135,20 @@ function seedDemo(projectId) {
     startNodeId: 'start', lexiconIds: [lex.id], nlu: { mode: 'lexical', threshold: 0.4 },
     intents: [
       { name: 'book_service', examples: ['book a service', 'I want to book an appointment', 'schedule maintenance for my car', 'I need an oil change', 'can I bring my car in', 'make a booking', 'đặt lịch bảo dưỡng'] },
-      { name: 'order_status', examples: ['check parts order', 'where is my order', 'track my order', 'order status'] },
-      { name: 'talk_to_human', examples: ['talk to a human', 'I want to speak to an agent', 'real person please', 'customer service representative', 'gặp nhân viên'] },
-      { name: 'ask_question', examples: ['ask a question', 'I have a question'] },
-      { name: 'goodbye', examples: ['bye', 'goodbye', "thanks, that's all", 'see you later'] },
+      { name: 'order_status', examples: ['check parts order', 'where is my order', 'track my order', 'order status', 'kiểm tra đơn phụ tùng', 'đơn hàng của tôi đâu'] },
+      { name: 'talk_to_human', examples: ['talk to a human', 'I want to speak to an agent', 'real person please', 'customer service representative', 'gặp nhân viên', 'nói chuyện với người thật'] },
+      { name: 'ask_question', examples: ['ask a question', 'I have a question', 'đặt câu hỏi', 'tôi có câu hỏi'] },
+      { name: 'goodbye', examples: ['bye', 'goodbye', "thanks, that's all", 'see you later', 'tạm biệt', 'cảm ơn, vậy thôi'] },
+      { name: 'warranty_claim', examples: ['warranty claim', 'file a warranty claim', 'I want to claim warranty', 'my repair failed again', 'yêu cầu bảo hành', 'bảo hành'] },
     ],
     nodes: [
       N('start', 'condition', { left: '{{context.greeted}}', op: 'exists', right: '' }, { label: 'Greeted already?', nextTrue: 'routeIntent', nextFalse: 'greet' }),
       N('greet', 'say', { text: "Hi! I'm Ava, the virtual assistant for AutoCare Service Center 🚗" }, { next: 'markGreeted' }),
       N('markGreeted', 'setContext', { key: 'greeted', value: 'true' }, { next: 'menu' }),
-      N('menu', 'question', { text: 'How can I help you today?', type: 'text', saveTo: 'request', intentAttempt: true, quickReplies: ['Book a service', 'Check parts order', 'Ask a question', 'Talk to a human'] }, { label: 'Main menu', next: 'routeIntent' }),
+      N('menu', 'question', { text: 'How can I help you today?', type: 'text', saveTo: 'request', intentAttempt: true, quickReplies: ['Book a service', 'Check parts order', 'Warranty claim', 'Ask a question', 'Talk to a human'] }, { label: 'Main menu', next: 'routeIntent' }),
       N('routeIntent', 'lookup', { value: '{{input.intent}}', cases: [
         { value: 'book_service', next: 'runBooking' }, { value: 'order_status', next: 'askOrder' }, { value: 'talk_to_human', next: 'handover' },
-        { value: 'ask_question', next: 'agentIntro' }, { value: 'goodbye', next: 'bye' },
+        { value: 'ask_question', next: 'agentIntro' }, { value: 'goodbye', next: 'bye' }, { value: 'warranty_claim', next: 'warrantyForm' },
       ], default: 'faq' }, { label: 'Route by intent' }),
       N('runBooking', 'executeFlow', { flowId: booking.id }, { label: 'Execute Flow: Booking', next: 'anythingElse' }),
       N('askOrder', 'question', { text: "What's your parts order number?", type: 'regex', pattern: '\\d{4,}', saveTo: 'orderNumber', reprompt: 'Order numbers are at least 4 digits — please try again.', maxAttempts: 3 }, { next: 'getOrder', nextEscalation: 'handover' }),
@@ -143,6 +159,21 @@ function seedDemo(projectId) {
       N('agentIntro', 'aiAgent', { agentId: agent.id, intro: 'Sure — what would you like to know?' }, { label: 'AI Agent (wait)', next: 'anythingElse' }),
       N('agentDirect', 'aiAgent', { agentId: agent.id, useInput: true }, { label: 'AI Agent (use input)', next: 'anythingElse' }),
       N('handover', 'handover', { text: "I'm connecting you with one of our service advisors. Please hold on…", queue: 'service-advisors', summary: 'Request: {{context.request}}' }),
+      N('warrantyForm', 'xApp', {
+        text: 'Please fill in the warranty claim form 👇', title: 'Warranty claim', buttonText: 'Open claim form', saveTo: 'claim',
+        description: 'Tell us about the repair that needs warranty service. We reply within 1 business day.', submitLabel: 'Submit claim', submitText: '📝 Warranty claim form submitted',
+        fields: [
+          { name: 'fullName', label: 'Full name', type: 'text', required: true, default: '{{profile.firstName}}' },
+          { name: 'email', label: 'Email', type: 'email', required: true, default: '{{profile.email}}' },
+          { name: 'invoiceNumber', label: 'Original invoice number', type: 'text', required: true, placeholder: 'INV-…' },
+          { name: 'vehicle', label: 'Vehicle', type: 'text', default: '{{profile.vehicle}}' },
+          { name: 'issue', label: 'What went wrong?', type: 'textarea', required: true },
+          { name: 'urgency', label: 'Urgency', type: 'select', options: ['Low', 'Medium', 'High'], default: 'Medium' },
+        ],
+      }, { label: 'xApp: warranty form', next: 'claimCode' }),
+      N('claimCode', 'code', { code: "context.claimId = 'WC-' + Math.floor(100000 + Math.random() * 900000);" }, { label: 'Create claim id', next: 'claimDone' }),
+      N('claimDone', 'say', { text: 'Thanks {{context.claim.fullName}}! Your warranty claim {{context.claimId}} has been submitted — our warranty team will contact you at {{context.claim.email}} within 1 business day.' }, { next: 'goalClaim' }),
+      N('goalClaim', 'goal', { name: 'warranty_claim_submitted' }, { label: 'Goal: claim', next: 'anythingElse' }),
       N('bye', 'end', { text: 'Thanks for chatting with AutoCare — have a great day! 👋' }),
       N('anythingElse', 'end', { text: 'Anything else I can help with?', quickReplies: ['Book a service', 'Ask a question', 'Talk to a human'] }),
     ],
@@ -150,6 +181,51 @@ function seedDemo(projectId) {
 
   const web = ins('endpoints', { name: 'Website Webchat', channel: 'webchat', target: { type: 'flow', id: flow.id }, enabled: true, config: { title: 'AutoCare Assistant', color: '#2563eb', greeting: 'Hi! Ask me anything about your car service.', startMessage: 'hi' } }, 'ep');
   ins('endpoints', { name: 'REST API — Ava', channel: 'rest', target: { type: 'agent', id: agent.id }, enabled: true, config: {} }, 'ep');
+
+  // ---- Vietnamese (vi) localization of node content ----
+  const VI = {
+    greet: { text: 'Xin chào! Mình là Ava, trợ lý ảo của Trung tâm dịch vụ AutoCare 🚗' },
+    menu: { text: 'Mình có thể giúp gì cho bạn hôm nay?', quickReplies: ['Đặt lịch bảo dưỡng', 'Kiểm tra đơn phụ tùng', 'Yêu cầu bảo hành', 'Đặt câu hỏi', 'Gặp nhân viên'] },
+    askOrder: { text: 'Mã đơn phụ tùng của bạn là gì?', reprompt: 'Mã đơn gồm ít nhất 4 chữ số — bạn thử lại nhé.' },
+    orderStatus: { text: 'Đơn {{context.order.id}} hiện đang: {{context.order.status}} (dự kiến {{context.order.eta}}).' },
+    orderNotFound: { text: 'Mình không tìm thấy mã đơn đó.' },
+    agentIntro: { intro: 'Dạ, bạn muốn hỏi gì ạ?' },
+    handover: { text: 'Mình đang kết nối bạn với cố vấn dịch vụ. Bạn chờ chút nhé…' },
+    warrantyForm: { text: 'Bạn vui lòng điền form yêu cầu bảo hành nhé 👇', title: 'Yêu cầu bảo hành', buttonText: 'Mở form bảo hành' },
+    claimDone: { text: 'Cảm ơn {{context.claim.fullName}}! Yêu cầu bảo hành {{context.claimId}} đã được gửi — bộ phận bảo hành sẽ liên hệ qua {{context.claim.email}} trong 1 ngày làm việc.' },
+    bye: { text: 'Cảm ơn bạn đã trò chuyện với AutoCare — chúc bạn một ngày tốt lành! 👋' },
+    anythingElse: { text: 'Mình có thể giúp gì thêm không?', quickReplies: ['Đặt lịch bảo dưỡng', 'Đặt câu hỏi', 'Gặp nhân viên'] },
+    // Booking flow
+    welcomeBack: { text: 'Chào mừng bạn quay lại, {{profile.firstName}}! Mình đặt lịch cho bạn ngay nhé.' },
+    askName: { text: 'Tuyệt — mình đặt lịch cho bạn nhé. Tên của bạn là gì?' },
+    askVehicle: { text: 'Xe của bạn là xe gì? (hãng, mẫu, năm)' },
+    askService: { text: 'Bạn cần dịch vụ nào?', reprompt: 'Bạn vui lòng chọn một dịch vụ bên dưới nhé.', richMedia: { type: 'gallery', items: [
+      { title: '🛢️ Thay dầu', subtitle: 'Từ $49 · 45 phút', buttons: [{ title: 'Chọn', type: 'postback', payload: 'Oil change' }] },
+      { title: '🛞 Đảo lốp', subtitle: '$25 · 30 phút', buttons: [{ title: 'Chọn', type: 'postback', payload: 'Tire rotation' }] },
+      { title: '🛑 Kiểm tra phanh', subtitle: 'Miễn phí khi làm dịch vụ', buttons: [{ title: 'Chọn', type: 'postback', payload: 'Brake inspection' }] },
+      { title: '🔧 Bảo dưỡng tổng quát', subtitle: 'Kiểm tra toàn bộ xe', buttons: [{ title: 'Chọn', type: 'postback', payload: 'General maintenance' }] },
+    ] } },
+    askDate: { text: 'Bạn muốn hẹn ngày nào?', reprompt: 'Bạn cho mình ngày nhé — ví dụ "ngày mai" hoặc 20/12.', quickReplies: ['Ngày mai', 'Ngày kia'], richMedia: { type: 'datePicker', text: 'Bạn muốn hẹn ngày nào?', buttonText: 'Chọn ngày' } },
+    askEmail: { text: 'Bạn cho mình email để gửi xác nhận nhé?', reprompt: 'Email có vẻ chưa đúng — bạn kiểm tra lại giúp mình nhé?' },
+    confirm: { text: 'Xác nhận giúp mình: {{context.serviceType}} cho xe {{context.vehicle}} vào ngày {{context.date}}. Chi tiết sẽ gửi tới {{profile.email}}. Mình đặt lịch nhé?', quickReplies: ['Có', 'Không'], reprompt: 'Bạn trả lời có hoặc không giúp mình nhé.' },
+    booked: { richMedia: { type: 'buttons', text: 'Đã đặt lịch ✅ Mã xác nhận: {{context.appointment.id}}. Chi tiết đã gửi tới {{profile.email}}.', buttons: [{ title: '📍 Chỉ đường', type: 'url', url: 'https://maps.google.com/?q=Nguyen+Hue+Boulevard' }, { title: '📞 Gọi cho chúng tôi', type: 'phone', payload: '+84000000000' }] } },
+    cancelled: { text: 'Không sao — mình chưa đặt lịch gì cả.' },
+    bookFail: { text: 'Xin lỗi, hệ thống đặt lịch đang không phản hồi.' },
+    escalate: { text: 'Mình sẽ kết nối bạn với cố vấn dịch vụ để hỗ trợ đặt lịch nhé.' },
+  };
+  for (const f of [flow, booking]) {
+    for (const n of f.nodes) if (VI[n.id]) n.config.i18n = { vi: VI[n.id] };
+    store.touch(f);
+  }
+  store.update('projects', projectId, { settings: {
+    defaultLocale: 'en', locales: ['en', 'vi'], autoTranslate: false, copilotAgentId: agent.id, translationAgentId: agent.id,
+    csat: { enabled: true, question: 'How would you rate your experience today? (1 = poor, 5 = excellent)', thanks: 'Thank you for your feedback! 🙏' },
+    queues: ['service-advisors', 'warranty', 'default'],
+  } });
+  ins('cannedResponses', { title: 'Greeting', shortcut: 'hi', text: 'Hi {{profile.firstName}}, thanks for waiting! I\'m looking at your request now.' }, 'cr');
+  ins('cannedResponses', { title: 'Opening hours', shortcut: 'hours', text: 'We are open Monday–Friday 7:30–18:00 and Saturday 8:00–14:00.' }, 'cr');
+  ins('cannedResponses', { title: 'Courtesy car', shortcut: 'car', text: 'Courtesy cars are available for services longer than 4 hours — I can reserve one for you.' }, 'cr');
+  ins('cannedResponses', { title: 'Closing', shortcut: 'bye', text: 'Is there anything else I can help you with today?' }, 'cr');
 
   // Regression tests for the Simulator
   const webTarget = { type: 'endpoint', id: web.id };
@@ -174,6 +250,15 @@ function seedDemo(projectId) {
     { user: 'Nam', expect: {} }, { user: 'Kia Morning', expect: { richMedia: 'gallery' } },
     { user: 'banana', expect: { contains: 'pick one' } }, { user: 'apple', expect: { contains: 'pick one' } },
     { user: 'cherry', expect: { status: 'handover' } },
+  ] }, 'sim');
+  ins('simulations', { name: 'Vietnamese conversation', type: 'script', target: webTarget, steps: [
+    { user: 'xin chào', expect: { contains: 'Xin chào! Mình là Ava' } },
+    { user: 'Kiểm tra đơn phụ tùng', expect: { intent: 'order_status', contains: 'Mã đơn phụ tùng' } },
+    { user: '12345', expect: { contains: 'Đơn 12345 hiện đang' } },
+  ] }, 'sim');
+  ins('simulations', { name: 'Warranty claim opens the xApp form', type: 'script', target: webTarget, steps: [
+    { user: 'hi', expect: {} },
+    { user: 'I want to file a warranty claim', expect: { intent: 'warranty_claim', richMedia: 'xapp' } },
   ] }, 'sim');
   ins('simulations', { name: 'Persona: impatient customer wants brakes checked', type: 'persona', target: webTarget, maxTurns: 8,
     persona: 'Busy, slightly impatient car owner, writes short messages, drives a Ford Ranger.',

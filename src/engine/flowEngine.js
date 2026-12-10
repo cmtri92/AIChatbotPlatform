@@ -11,6 +11,7 @@
 //   AI:        aiAgent, llmPrompt, llmRouter, searchExtract (Search Extract Output)
 //   Handover:  handover
 const vm = require('vm');
+const crypto = require('crypto');
 const store = require('../store');
 const llm = require('../llm');
 const nlu = require('../nlu');
@@ -18,11 +19,12 @@ const knowledge = require('../knowledge');
 const profiles = require('./profiles');
 const { render, renderDeep, parseValue, evalCondition } = require('../util/template');
 const { httpRequest } = require('../util/http');
-const { runAgent } = require('./agentRunner');
+const { runAgentChain } = require('./agentRunner');
 const { buildScope } = require('./scope');
 const { R } = require('./resolver');
+const i18n = require('./i18n');
 
-const NODE_TYPES = ['say', 'question', 'condition', 'lookup', 'setContext', 'updateProfile', 'code', 'http', 'llmPrompt', 'llmRouter', 'searchExtract', 'aiAgent', 'goal', 'sleep', 'goTo', 'executeFlow', 'handover', 'end'];
+const NODE_TYPES = ['say', 'question', 'xApp', 'condition', 'lookup', 'setContext', 'updateProfile', 'code', 'http', 'llmPrompt', 'llmRouter', 'searchExtract', 'aiAgent', 'goal', 'sleep', 'goTo', 'executeFlow', 'handover', 'end'];
 const QUESTION_TYPES = ['text', 'yesNo', 'number', 'date', 'time', 'email', 'phone', 'url', 'slot', 'intent', 'regex', 'llm'];
 const MAX_STEPS = 200;
 
@@ -78,6 +80,8 @@ async function runCode(code, sandbox, timeoutMs = 1000) {
   return Promise.race([p, new Promise((_, rej) => (timer = setTimeout(() => rej(new Error('Code node timed out')), timeoutMs * 2)))]).finally(() => clearTimeout(timer));
 }
 
+const xappUrl = (token) => `${process.env.PUBLIC_URL || ''}/xapp/${token}`;
+
 // ---------- engine ----------
 async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
   const state = (conversation.state ||= {});
@@ -87,7 +91,19 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
   if (!flow) throw new Error('Flow not found');
   state.flowId = flow.id;
 
-  let input = { ...(await nlu.analyze(raw.text, flow)), data: raw.data || {} };
+  // ---- language: resolve locale, optionally translate the input for intent matching ----
+  const settings = i18n.settingsOf(conversation.projectId);
+  const locale = i18n.resolveLocale(conversation, raw.text, raw.data);
+  const foreign = locale !== settings.defaultLocale;
+  const analyzeInput = async (text, f) => {
+    const a = await nlu.analyze(text, f);
+    if (!a.intent && foreign && settings.autoTranslate && text) {
+      const t = await i18n.translate(text, settings.defaultLocale, conversation.projectId, locale);
+      if (t !== text) { const b = await nlu.analyze(t, f); a.intent = b.intent; a.intentScore = b.intentScore; a.slots = { ...b.slots, ...a.slots }; a.translatedText = t; }
+    }
+    return { ...a, text, locale };
+  };
+  let input = { ...(await analyzeInput(raw.text, flow)), data: raw.data || {} };
   conversation.lastInput = { text: input.text, intent: input.intent, intentScore: input.intentScore, slots: input.slots };
 
   const profile = conversation.profileId ? store.get('profiles', conversation.profileId) : null;
@@ -111,14 +127,25 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
   const find = (id) => (flow.nodes || []).find((n) => n.id === id);
   const switchFlow = async (target) => {
     flow = target; state.flowId = target.id;
-    input = { ...(await nlu.analyze(input.text, flow)), data: input.data };
+    input = { ...(await analyzeInput(input.text, flow)), data: input.data };
   };
-  const done = () => ({ outputs, control, trace });
+  // auto-translate outputs that are not in the customer's language (localized content is left alone)
+  const done = async () => {
+    if (foreign && settings.autoTranslate) {
+      for (const o of outputs) {
+        if (o.text && i18n.detect(o.text) !== locale) o.text = await i18n.translate(o.text, locale, conversation.projectId);
+        const rm = o.data?.richMedia;
+        if (rm?.type === 'gallery' || rm?.type === 'list') for (const it of rm.items || []) { if (it.title) it.title = await i18n.translate(it.title, locale, conversation.projectId); if (it.subtitle) it.subtitle = await i18n.translate(it.subtitle, locale, conversation.projectId); }
+      }
+    }
+    return { outputs, control, trace };
+  };
 
   const enterAgent = async (node, text) => {
-    const agent = R().get('agents', node.config?.agentId);
-    if (!agent) { emit('(Configuration error: AI Agent not found.)'); return 'exit'; }
-    const r = await runAgent({ agent, conversation, userText: text, inFlow: true });
+    if (!R().get('agents', node.config?.agentId)) { emit('(Configuration error: AI Agent not found.)'); return 'exit'; }
+    const scopeKey = `node:${node.id}`;
+    const r = await runAgentChain({ agentId: node.config.agentId, conversation, userText: text, inFlow: true, scopeKey });
+    if (r.control?.type === 'exit' || r.control?.type === 'handover') delete conversation.activeAgents?.[scopeKey];
     r.outputs.forEach((o) => emit(o));
     trace.push(...r.trace);
     if (r.control?.type === 'handover') { control = r.control; return 'stop'; }
@@ -130,7 +157,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
   // ---- resume a waiting node ----
   if (state.waitingNodeId && find(state.waitingNodeId)) {
     const node = find(state.waitingNodeId);
-    const c = node.config || {};
+    const c = i18n.localize(node.config || {}, locale);
     state.waitingNodeId = null;
     // answers to questions are not intent attempts (Insights), unless the question collects free requests
     if (!(node.type === 'question' && c.intentAttempt)) conversation.lastInput.answered = node.type;
@@ -153,6 +180,21 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
         trace.push({ type: 'question', nodeId: node.id, valid: true, value: val });
         nodeId = node.next;
       }
+    } else if (node.type === 'xApp') {
+      const sub = input.data?.xapp;
+      if (sub && input.data?.xappSession && input.data.xappSession === state.xappSession) {
+        if (c.saveTo) conversation.context[c.saveTo] = sub;
+        input.result = sub; state.xappSession = null; state.attempts = 0;
+        trace.push({ type: 'xApp', nodeId: node.id, submitted: true });
+        nodeId = node.next;
+      } else {
+        state.attempts = (state.attempts || 0) + 1;
+        if (Number(c.maxAttempts) && state.attempts >= Number(c.maxAttempts) && node.nextEscalation) { state.xappSession = null; state.attempts = 0; nodeId = node.nextEscalation; }
+        else {
+          emit(c.reprompt || 'Please complete the form to continue 👇', { richMedia: { type: 'xapp', url: xappUrl(state.xappSession), title: c.title || 'Form', buttonText: c.buttonText || 'Open form' } });
+          state.waitingNodeId = node.id; return done();
+        }
+      }
     } else if (node.type === 'aiAgent') {
       const r = await enterAgent(node, input.text);
       if (r === 'stop') return done();
@@ -174,11 +216,26 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
     }
     const node = find(nodeId);
     if (!node) { trace.push({ type: 'error', error: `Node ${nodeId} not found in ${flow.name}` }); break; }
-    const c = node.config || {};
+    const c = i18n.localize(node.config || {}, locale);
     trace.push({ type: 'node', flowId: flow.id, flow: flow.name, nodeId: node.id, nodeType: node.type });
 
     switch (node.type) {
       case 'say': emit(c.text, sayData(c)); nodeId = node.next; break;
+
+      case 'xApp': {
+        const sc = scope();
+        const token = crypto.randomBytes(18).toString('base64url');
+        store.insert('xappSessions', {
+          id: token, projectId: conversation.projectId, conversationId: conversation.id, flowId: flow.id, nodeId: node.id,
+          title: render(c.title || 'Form', sc), description: render(c.description || '', sc), mode: c.mode === 'html' ? 'html' : 'form',
+          fields: renderDeep(c.fields || [], sc), html: c.mode === 'html' ? render(c.html || '', sc) : '', submitLabel: c.submitLabel || 'Submit', submitText: c.submitText || '',
+          status: 'open', expiresAt: new Date(Date.now() + (Number(c.ttlMinutes) || 60) * 60e3).toISOString(),
+        }, 'xapp');
+        state.xappSession = token; state.attempts = 0;
+        emit(c.text || 'Please fill in this short form 👇', { richMedia: { type: 'xapp', url: xappUrl(token), title: c.title || 'Form', buttonText: c.buttonText || 'Open form' } });
+        state.waitingNodeId = node.id;
+        return done();
+      }
 
       case 'question':
         emit(c.text, sayData(c));
@@ -321,7 +378,7 @@ async function runFlowTurn({ conversation, rootFlowId, input: raw = {} }) {
 
       case 'handover':
         emit(c.text || 'Connecting you with a human agent…');
-        control = { type: 'handover', reason: c.queue || 'flow', summary: render(c.summary || '', scope()) };
+        control = { type: 'handover', queue: c.queue || 'default', reason: c.reason || '', summary: render(c.summary || '', scope()) };
         state.waitingNodeId = null; state.stack = [];
         return done();
 

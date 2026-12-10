@@ -6,6 +6,7 @@
   let META = null;
   let ME = null;
   let PROJECTS = [];
+  let SETTINGS = null;
   let events = null;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -125,6 +126,11 @@
         <div class="card"><h2>By endpoint</h2>${hbars(a.byEndpoint, epName)}</div>
         <div class="card"><h2>Top intents</h2>${hbars(a.intents)}</div>
       </div>
+      <div class="grid g3">
+        <div class="card"><h2>CSAT ${a.csat?.avg != null ? `<span class="pill rel">${a.csat.avg} / 5</span>` : ''}</h2>${a.csat?.count ? [5, 4, 3, 2, 1].map((n) => `<div class="hbar"><div class="lbl">${'⭐'.repeat(n)}</div><div class="track"><div class="fill" style="width:${(a.csat.dist[n - 1] / a.csat.count) * 100}%"></div></div><div class="n">${a.csat.dist[n - 1]}</div></div>`).join('') : '<p class="muted">No ratings yet. Enable CSAT in Project settings.</p>'}</div>
+        <div class="card"><h2>Live agents</h2><table><tr><th>Agent</th><th>Handled</th><th>CSAT</th></tr>${(a.agents || []).map((x) => `<tr><td>${esc(x.name)}</td><td>${x.handled}</td><td>${x.avgCsat ?? '—'}</td></tr>`).join('') || '<tr><td class="muted">No live-agent conversations</td></tr>'}</table></div>
+        <div class="card"><h2>Languages</h2>${Object.entries(a.locales || {}).map(([k, v]) => `<div class="hbar"><div class="lbl">${esc(META.languages?.[k] || k)}</div><div class="track"><div class="fill" style="width:${(v / a.conversations) * 100}%"></div></div><div class="n">${v}</div></div>`).join('') || '<p class="muted">No data</p>'}</div>
+      </div>
       <div class="grid g2"><div class="card"><h2>Goals reached</h2>${hbars(a.goals || {})}</div><div class="card stat"><div class="l">Contact profiles</div><div class="v">${a.profiles ?? 0}</div><div class="muted small">users the platform remembers</div></div></div>`;
   };
 
@@ -140,7 +146,7 @@
   };
 
   async function agentEditor(id) {
-    const [a, stores] = await Promise.all([api('GET', '/agents/' + id), api('GET', '/knowledgeStores')]);
+    const [a, stores, allAgents] = await Promise.all([api('GET', '/agents/' + id), api('GET', '/knowledgeStores'), api('GET', '/agents')]);
     const L = a.llm || {};
     view().innerHTML = `
       <div class="page-hd"><a href="#/agents">← AI Agents</a><h1>${esc(a.name)}</h1><span class="sp"></span>
@@ -166,6 +172,9 @@
           <div class="card"><h2>Knowledge & handover</h2>
             <div class="chips">${stores.map((s) => `<label class="chip"><input type="checkbox" class="f_ks" value="${esc(s.id)}" ${(a.knowledgeStoreIds || []).includes(s.id) ? 'checked' : ''}>${esc(s.name)}</label>`).join('') || '<span class="muted">No knowledge stores — create one under Knowledge.</span>'}</div>
             <label style="margin-top:12px"><input type="checkbox" id="f_handover" ${a.handoverEnabled !== false ? 'checked' : ''}>Allow handover to human agents</label>
+            <label>Human handover queue<input id="f_queue" value="${esc(a.handoverQueue || '')}" placeholder="default"></label>
+            <b class="small">Can hand over to these AI agents</b><div class="chips" style="margin:6px 0 10px">${allAgents.filter((x) => x.id !== a.id).map((x) => `<label class="chip"><input type="checkbox" class="f_ho" value="${esc(x.id)}" ${(a.handoffAgentIds || []).includes(x.id) ? 'checked' : ''}>🤖 ${esc(x.name)}</label>`).join('') || '<span class="muted small">No other agents</span>'}</div>
+            <label>When should other agents hand over to me? <span class="hint">shown to them</span><input id="f_hodesc" value="${esc(a.handoffDescription || '')}" placeholder="e.g. warranty questions and claims"></label>
             <label>Guardrails: blocked phrases <span class="hint">comma separated</span><input id="f_blocked" value="${esc((a.guardrails?.blockedPhrases || []).join(', '))}"></label>
             <label>Blocked-topic reply<input id="f_blockedMsg" value="${esc(a.guardrails?.blockedMessage || '')}" placeholder="Sorry, I can't help with that topic."></label>
           </div>
@@ -173,8 +182,13 @@
       </div>
       <div class="card"><h2>Tools <span class="muted small">HTTP tools the agent can call. Use {{args.x}}, {{context.x}}, {{system.baseUrl}} in url/headers/body.</span></h2>
         <textarea id="f_tools" class="code" style="min-height:220px">${esc(JSON.stringify(a.tools || [], null, 2))}</textarea>
-        <div class="row" style="margin-top:8px"><button class="btn sm" id="addTool">+ Insert HTTP tool template</button><span class="muted small">Built-in tools added automatically: knowledge_search, update_context, handover_to_human, exit_agent (in flows).</span></div>
+        <div class="row" style="margin-top:8px"><button class="btn sm" id="addTool">+ HTTP tool</button><button class="btn sm" id="addMcp">+ MCP server</button><span class="muted small">Built-in: knowledge_search, update_context, handover_to_human, handover_to_agent, exit_agent (in flows). An MCP server exposes all its tools as "&lt;name&gt;_&lt;tool&gt;".</span></div>
       </div>`;
+    $('#addMcp').onclick = () => {
+      let t; try { t = JSON.parse($('#f_tools').value || '[]'); } catch { return toast('Fix the tools JSON first', true); }
+      t.push({ name: 'crm', type: 'mcp', description: 'CRM tools via MCP', config: { url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer YOUR_KEY' }, allowedTools: [] } });
+      $('#f_tools').value = JSON.stringify(t, null, 2);
+    };
     $('#addTool').onclick = () => {
       let t; try { t = JSON.parse($('#f_tools').value || '[]'); } catch { return toast('Fix the tools JSON first', true); }
       t.push({ name: 'lookup_customer', type: 'http', description: 'Look up a customer by email', parameters: { type: 'object', properties: { email: { type: 'string' } }, required: ['email'] }, config: { method: 'GET', url: 'https://api.example.com/customers?email={{args.email}}', headers: { Authorization: 'Bearer YOUR_KEY' } } });
@@ -186,6 +200,7 @@
         name: $('#f_name').value.trim(), role: $('#f_role').value, persona: $('#f_persona').value, instructions: $('#f_instructions').value,
         llm: { provider: $('#f_provider').value, model: $('#f_model').value.trim(), apiKeyEnv: $('#f_keyenv').value.trim(), baseUrl: $('#f_baseurl').value.trim(), temperature: Number($('#f_temp').value) },
         maxSteps: Number($('#f_steps').value) || 6, knowledgeStoreIds: $$('.f_ks:checked').map((x) => x.value), handoverEnabled: $('#f_handover').checked,
+        handoverQueue: $('#f_queue').value.trim() || undefined, handoffAgentIds: $$('.f_ho:checked').map((x) => x.value), handoffDescription: $('#f_hodesc').value,
         guardrails: { blockedPhrases: $('#f_blocked').value.split(',').map((s) => s.trim()).filter(Boolean), blockedMessage: $('#f_blockedMsg').value }, tools,
       };
     };
@@ -213,6 +228,7 @@
     llmPrompt: { icon: '✨', color: '#9333ea', group: 'AI', title: 'LLM Prompt' },
     llmRouter: { icon: '🧭', color: '#db2777', group: 'AI', title: 'AI Router' },
     searchExtract: { icon: '📚', color: '#4f46e5', group: 'AI', title: 'Search Extract Output' },
+    xApp: { icon: '🧩', color: '#0d9488', group: 'Basic', title: 'xApp' },
     handover: { icon: '🎧', color: '#dc2626', group: 'Handover', title: 'Handover to Agent' },
   };
   const RICH_TEMPLATES = {
@@ -249,9 +265,15 @@
     llmPrompt: [F('agentId', 'Use LLM of agent', 'agent'), F('system', 'System prompt', 'textarea'), F('prompt', 'Prompt (templates allowed)', 'textarea'), F('saveTo', 'Store result in context.'), F('output', 'Send result to user', 'bool', { default: true }), F('parseJson', 'Parse JSON result', 'bool'), F('temperature', 'Temperature', 'number')],
     llmRouter: [F('routes', 'Routes', 'routes'), F('agentId', 'Use LLM of agent', 'agent'), F('fallback', 'Fallback →', 'edge')],
     searchExtract: [F('storeIds', 'Knowledge stores', 'stores'), F('query', 'Query (default {{input.text}})'), F('mode', 'Mode', 'select', { options: ['extractOutput', 'extract', 'search'] }), F('agentId', 'Use LLM of agent', 'agent'), F('topK', 'Top K', 'number'), F('instructions', 'Extra answer instructions', 'textarea'), F('notFoundText', 'Text when nothing found'), F('showSources', 'Show sources', 'bool', { default: true }), F('saveTo', 'Store results in context.')],
-    handover: [F('text', 'Message to user', 'textarea'), F('queue', 'Queue / reason'), F('summary', 'Summary for the human agent (templates allowed)')],
+    handover: [F('text', 'Message to user', 'textarea'), F('queue', 'Queue', 'select', { options: () => SETTINGS?.queues || ['default'] }), F('reason', 'Reason (shown to agents)'), F('summary', 'Summary for the human agent (templates allowed)')],
+    xApp: [F('text', 'Message', 'textarea'), F('title', 'Title'), F('description', 'Description', 'textarea'), F('buttonText', 'Button text'),
+      F('mode', 'Type', 'select', { options: ['form', 'html'] }),
+      F('fields', 'Form fields (JSON): [{name, label, type: text|email|number|tel|date|textarea|select|checkbox, required, options[], default}]', 'json', { when: (c) => c.mode !== 'html' }),
+      F('html', 'Custom HTML — call XApp.submit({...}) to send data back', 'code', { when: (c) => c.mode === 'html' }),
+      F('submitLabel', 'Submit button label'), F('submitText', 'Text shown in the chat after submit'), F('saveTo', 'Store submitted data in context.'),
+      F('ttlMinutes', 'Link valid for (minutes)', 'number'), F('reprompt', 'Reminder when the user types instead'), F('maxAttempts', 'Escalate after N reminders (0 = never)', 'number')],
   };
-  const NODE_EDGES = { say: ['next'], question: ['next', 'nextEscalation'], end: [], sleep: ['next'], condition: ['nextTrue', 'nextFalse'], lookup: [], goTo: [], executeFlow: ['next'], code: ['next', 'nextError'], setContext: ['next'], updateProfile: ['next'], goal: ['next'], http: ['next', 'nextError'], aiAgent: ['next'], llmPrompt: ['next', 'nextError'], llmRouter: [], searchExtract: ['next', 'nextNotFound'], handover: [] };
+  const NODE_EDGES = { xApp: ['next', 'nextEscalation'], say: ['next'], question: ['next', 'nextEscalation'], end: [], sleep: ['next'], condition: ['nextTrue', 'nextFalse'], lookup: [], goTo: [], executeFlow: ['next'], code: ['next', 'nextError'], setContext: ['next'], updateProfile: ['next'], goal: ['next'], http: ['next', 'nextError'], aiAgent: ['next'], llmPrompt: ['next', 'nextError'], llmRouter: [], searchExtract: ['next', 'nextNotFound'], handover: [] };
   const EDGE_LABEL = { next: '', nextTrue: 'then', nextFalse: 'else', nextError: 'error', nextEscalation: 'escalate', nextNotFound: 'not found' };
   const meta = (t) => NODE_META[t] || { icon: '•', color: '#94a3b8', title: t };
   const preview = (n) => { const c = n.config || {}; return String(c.text || c.richMedia?.text || c.url || c.prompt || c.name || c.key || c.field || c.value || c.left || (c.code || '').split('\n').find((l) => l && !l.startsWith('//')) || '').replace(/\s+/g, ' ').slice(0, 27) + (String(c.text || c.richMedia?.text || c.url || c.prompt || '').length > 27 ? '…' : ''); };
@@ -267,6 +289,9 @@
 
   async function flowEditor(id) {
     const [flow, agents, flows, stores, lexicons] = await Promise.all([api('GET', '/flows/' + id), api('GET', '/agents'), api('GET', '/flows'), api('GET', '/knowledgeStores'), api('GET', '/lexicons')]);
+    SETTINGS = await api('GET', '/settings');
+    let editLocale = SETTINGS.defaultLocale;
+    const LOCALIZABLE = new Set(['text', 'quickReplies', 'reprompt', 'intro', 'richMedia', 'title', 'buttonText', 'description', 'submitLabel', 'submitText', 'notFoundText']);
     let nodes = flow.nodes || [];
     flow.intents ||= []; flow.lexiconIds ||= []; flow.nlu ||= { mode: 'lexical', threshold: 0.4 };
     let selected = null, dirty = false, tab = 'chart', zoom = Number(localStorage.getItem('mcb_zoom') || 1);
@@ -374,13 +399,14 @@
     }
 
     // ---------- Node editor panel ----------
-    function fieldHtml(n, f) {
+    function fieldHtml(n, f, def) {
       const c = n.config || {};
+      const ph = def && typeof def[f.k] === 'string' ? ` placeholder="${esc(def[f.k].slice(0, 120))}"` : '';
       if (f.when && !f.when(c)) return '';
       const v = c[f.k] ?? f.default;
       const at = `data-k="${f.k}" data-t="${f.type}"`;
       switch (f.type) {
-        case 'textarea': return `<label>${f.label}<textarea ${at}>${esc(v ?? '')}</textarea></label>`;
+        case 'textarea': return `<label>${f.label}<textarea ${at}${ph}>${esc(v ?? '')}</textarea></label>`;
         case 'code': return `<label>${f.label}<textarea class="code" style="min-height:180px" spellcheck="false" ${at}>${esc(v ?? '')}</textarea></label>`;
         case 'number': return `<label>${f.label}<input type="number" ${at} value="${esc(v ?? '')}"></label>`;
         case 'select': { const os = typeof f.options === 'function' ? f.options() : f.options; return `<label>${f.label}<select ${at}>${os.map((o) => `<option ${o === (v || os[0]) ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`; }
@@ -394,20 +420,26 @@
         case 'stores': return `<div class="fld"><b class="small">${f.label}</b><div class="chips">${stores.map((s) => `<label class="chip"><input type="checkbox" data-store="${esc(s.id)}" ${(v || []).includes(s.id) ? 'checked' : ''}>${esc(s.name)}</label>`).join('') || '<span class="muted small">No knowledge stores</span>'}</div></div>`;
         case 'routes': return `<div class="fld"><b class="small">Routes</b> <span class="muted small">label · examples · go to</span>${(v || []).map((r, i) => `<div class="route-row"><input data-li="routes" data-i="${i}" data-rk="label" value="${esc(r.label)}" placeholder="label"><input data-li="routes" data-i="${i}" data-rk="examples" value="${esc(r.examples || '')}" placeholder="examples"><select data-li="routes" data-i="${i}" data-rk="next">${edgeOptions(r.next)}</select><button class="btn xs danger" data-del-li="routes" data-i="${i}">×</button></div>`).join('')}<button class="btn xs" data-add-li="routes">+ route</button></div>`;
         case 'cases': return `<div class="fld"><b class="small">Cases</b> <span class="muted small">value · go to</span>${(v || []).map((r, i) => `<div class="route-row two"><input data-li="cases" data-i="${i}" data-rk="value" value="${esc(r.value)}" placeholder="value (e.g. intent name)"><select data-li="cases" data-i="${i}" data-rk="next">${edgeOptions(r.next)}</select><button class="btn xs danger" data-del-li="cases" data-i="${i}">×</button></div>`).join('')}<button class="btn xs" data-add-li="cases">+ case</button>${f.k === 'cases' && flow.intents.length ? `<button class="btn xs" data-cases-from-intents>+ all intents</button>` : ''}</div>`;
-        default: return `<label>${f.label}<input ${at} value="${esc(v ?? '')}"></label>`;
+        default: return `<label>${f.label}<input ${at} value="${esc(v ?? '')}"${ph}></label>`;
       }
     }
     function renderPanel() {
       const n = byId(selected);
       if (!n) { $('#panel').innerHTML = `<div class="empty small">Select a node to edit it.<br><br>Click <b>+</b> under a node to insert a new one.</div>`; return; }
       const m = meta(n.type);
+      const isDef = editLocale === SETTINGS.defaultLocale;
+      const schema = (NODE_SCHEMA[n.type] || []).filter((f) => isDef || LOCALIZABLE.has(f.k));
+      const vn = isDef ? n : { ...n, config: { ...(n.config.i18n?.[editLocale] || {}), type: n.config.type, mode: n.config.mode } };
+      const tgt = () => (isDef ? n.config : ((n.config.i18n ||= {})[editLocale] ||= {}));
+      const locTabs = SETTINGS.locales.length > 1 && schema.length ? `<div class="loc-tabs">${SETTINGS.locales.map((l) => `<button data-loc="${esc(l)}" class="${l === editLocale ? 'on' : ''}">${esc(l.toUpperCase())}${l === SETTINGS.defaultLocale ? ' ·default' : n.config.i18n?.[l] && Object.keys(n.config.i18n[l]).length ? ' ✓' : ''}</button>`).join('')}</div>` : '';
       $('#panel').innerHTML = `<div class="np-hd" style="border-color:${m.color}"><span class="np-ic" style="background:${m.color}">${m.icon}</span><div style="flex:1"><div class="np-ty" style="color:${m.color}">${m.title}</div><input id="np_label" value="${esc(n.label || '')}" placeholder="Label"></div><button class="btn xs" id="np_close">×</button></div>
-        <div class="np-body">
-          ${(NODE_SCHEMA[n.type] || []).map((f) => fieldHtml(n, f)).join('')}
-          ${(NODE_EDGES[n.type] || []).length ? `<div class="np-sec">Connections</div>${NODE_EDGES[n.type].map((e) => `<label>${e === 'next' ? 'Next' : EDGE_LABEL[e]} →<select data-edge="${e}">${edgeOptions(n[e])}</select></label>`).join('')}` : ''}
-          <div class="np-sec">Advanced</div>
+        <div class="np-body">${locTabs}
+          ${isDef ? '' : `<p class="muted small">Editing the <b>${esc(META.languages?.[editLocale] || editLocale)}</b> version. Empty fields fall back to the default language${SETTINGS.autoTranslate ? ' (auto-translated)' : ''}.</p>`}
+          ${schema.map((f) => fieldHtml(vn, f, isDef ? null : n.config)).join('')}
+          ${!isDef ? '' : (NODE_EDGES[n.type] || []).length ? `<div class="np-sec">Connections</div>${NODE_EDGES[n.type].map((e) => `<label>${e === 'next' ? 'Next' : EDGE_LABEL[e]} →<select data-edge="${e}">${edgeOptions(n[e])}</select></label>`).join('')}` : ''}
+          ${!isDef ? '' : `<div class="np-sec">Advanced</div>
           <label>Node id <span class="hint">used in Go To / connections</span><input id="np_id" value="${esc(n.id)}"></label>
-          <div class="row"><button class="btn sm" id="np_start" ${flow.startNodeId === n.id ? 'disabled' : ''}>★ Set as start</button><button class="btn sm" id="np_dup">Duplicate</button><button class="btn sm danger" id="np_del">Delete</button></div>
+          <div class="row"><button class="btn sm" id="np_start" ${flow.startNodeId === n.id ? 'disabled' : ''}>★ Set as start</button><button class="btn sm" id="np_dup">Duplicate</button><button class="btn sm danger" id="np_del">Delete</button></div>`}
         </div>`;
       const P = $('#panel');
       const refresh = () => { mark(); drawGraph(); };
@@ -418,10 +450,14 @@
         if (t === 'csv') v = v.split(',').map((s) => s.trim()).filter(Boolean);
         if (t === 'number') v = v === '' ? undefined : Number(v);
         if (t === 'json' || t === 'rich') { try { v = v.trim() ? JSON.parse(v) : undefined; } catch { return toast('Invalid JSON', true); } }
-        n.config[el.dataset.k] = v; refresh();
-        if (el.dataset.k === 'type') renderPanel();
+        const o = tgt();
+        if (v === '' || v === undefined || (Array.isArray(v) && !v.length && !isDef)) delete o[el.dataset.k]; else o[el.dataset.k] = v;
+        refresh();
+        if (el.dataset.k === 'type' || el.dataset.k === 'mode') renderPanel();
       }));
-      $$('[data-rich]', P).forEach((b) => (b.onclick = () => { n.config.richMedia = b.dataset.rich ? JSON.parse(JSON.stringify(RICH_TEMPLATES[b.dataset.rich])) : undefined; refresh(); renderPanel(); }));
+      $$('[data-rich]', P).forEach((b) => (b.onclick = () => { const o = tgt(); if (b.dataset.rich) o.richMedia = JSON.parse(JSON.stringify(n.config.richMedia && !isDef ? n.config.richMedia : RICH_TEMPLATES[b.dataset.rich])); else delete o.richMedia; refresh(); renderPanel(); }));
+      $$('[data-loc]', P).forEach((b) => (b.onclick = () => { editLocale = b.dataset.loc; renderPanel(); }));
+      if (!isDef) return;
       $$('[data-store]', P).forEach((el) => (el.onchange = () => { n.config.storeIds = $$('[data-store]:checked', P).map((x) => x.dataset.store); refresh(); }));
       $$('[data-edge]', P).forEach((el) => (el.onchange = () => { n[el.dataset.edge] = el.value || undefined; refresh(); }));
       $$('[data-li]', P).forEach((el) => (el.onchange = () => { n.config[el.dataset.li][el.dataset.i][el.dataset.rk] = el.value; refresh(); }));
@@ -603,6 +639,9 @@
     webhook: [['callbackUrl', 'Callback URL (replies POSTed here; blank = synchronous)'], ['secret', 'Shared secret (x-webhook-secret header)']],
     telegram: [['telegramBotToken', 'Bot token from @BotFather'], ['secret', 'Webhook secret token (optional)'], ['startText', 'Text sent to bot on /start (default "hi")']],
     whatsapp: [['whatsappToken', 'WhatsApp Cloud API access token'], ['whatsappPhoneNumberId', 'Phone number ID'], ['verifyToken', 'Webhook verify token']],
+    messenger: [['pageAccessToken', 'Page access token'], ['appSecret', 'App secret (verifies X-Hub-Signature-256)'], ['verifyToken', 'Webhook verify token']],
+    zalo: [['oaAccessToken', 'Zalo OA access token'], ['appId', 'App ID (signature check, optional)'], ['oaSecretKey', 'OA secret key (signature check, optional)']],
+    teams: [['appId', 'Microsoft App ID (Azure Bot)'], ['appPassword', 'App password / client secret'], ['tenantId', 'Tenant ID (single-tenant bots)']],
   };
   VIEWS.endpoints = async (id) => {
     const [eps, flows, agents, snaps] = await Promise.all([api('GET', '/endpoints'), api('GET', '/flows'), api('GET', '/agents'), api('GET', '/snapshots')]);
@@ -624,6 +663,9 @@
         webhook: `<pre class="code">${esc(`POST ${base}/webhook\n{"sessionId":"abc","userId":"u1","text":"Hello"}\n\nReplies → ${cfg.callbackUrl || '(response body)'}\n{"sessionId","role":"bot|liveAgent","text","data","ts"}`)}</pre>`,
         telegram: `<p>Register the webhook (needs a public HTTPS PUBLIC_URL):</p><pre class="code">${esc(`curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=${base}/telegram${cfg.secret ? '&secret_token=' + cfg.secret : ''}"`)}</pre>`,
         whatsapp: `<p>In Meta App → WhatsApp → Configuration set Callback URL and the verify token:</p><pre class="code">${esc(`${base}/whatsapp`)}</pre>`,
+        messenger: `<p>Meta App → Messenger → Webhooks: Callback URL + verify token, subscribe to <code>messages</code> and <code>messaging_postbacks</code>:</p><pre class="code">${esc(`${base}/messenger`)}</pre>`,
+        zalo: `<p>Zalo for Developers → your app → Webhook: set the URL and enable the <code>user_send_text</code> event:</p><pre class="code">${esc(`${base}/zalo`)}</pre><p class="muted small">Replies use the OA consultation API (customers must have messaged within the last 48 h).</p>`,
+        teams: `<p>Azure Bot → Configuration → Messaging endpoint, then enable the Microsoft Teams channel:</p><pre class="code">${esc(`${base}/teams`)}</pre><p class="muted small">Incoming requests are verified with Bot Framework JWTs when App ID is set.</p>`,
       };
       $('#epForm').innerHTML = `<div class="grid g2"><div class="card"><h2>${isNew ? 'New endpoint' : 'Edit endpoint'}</h2>
           <label>Name<input id="e_name" value="${esc(ep.name || '')}"></label>
@@ -658,48 +700,118 @@
     if (rm.type === 'list') return `<div class="rlist">${rm.header ? `<b>${esc(rm.header)}</b>` : ''}${(rm.items || []).map((i) => `<div>${esc(i.title)} <span class="small muted">${esc(i.subtitle || '')}</span> ${i.button ? btn(i.button) : ''}</div>`).join('')}</div>`;
     if (rm.type === 'buttons') return `<div class="qrs">${(rm.buttons || []).map(btn).join('')}</div>`;
     if (rm.type === 'image') return `<div class="small muted">🖼 ${esc(rm.alt || rm.url)}</div>`;
+    if (rm.type === 'xapp') return `<div><a class="rbtn" href="${esc(rm.url)}" target="_blank" rel="noopener">🧩 ${esc(rm.buttonText || 'Open')} ↗</a></div>`;
     if (rm.type === 'datePicker') return interactive ? `<div class="row" style="margin-top:4px"><input type="date" class="rdate"><button type="button" class="rbtn rdate-ok">${esc(rm.buttonText || 'Select')}</button></div>` : `<div class="small muted">📅 date picker</div>`;
     return '';
   }
-  const transcript = (msgs) => msgs.map((m) => `<div class="msg ${esc(m.role)}">${m.role === 'liveAgent' ? `<b class="small">${esc(m.data?.agentName || 'Agent')}: </b>` : ''}${esc(m.text)}${richHtml(m.data?.richMedia, false)}${m.data?.quickReplies ? `<div class="qrs">${m.data.quickReplies.map((q) => `<button disabled>${esc(q)}</button>`).join('')}</div>` : ''}${m.data?.sources ? `<div class="small muted">📚 ${m.data.sources.map((x) => esc(x.title)).join(', ')}</div>` : ''}<div class="meta">${esc(m.role)} · ${new Date(m.ts).toLocaleTimeString()}${m.nlu?.intent ? ` · <span class="pill intent">${esc(m.nlu.intent)} ${m.nlu.score ?? ''}</span>` : ''}${m.nlu?.slots?.length ? ` · slots: ${esc(m.nlu.slots.join(', '))}` : ''}</div></div>`).join('');
+  const transcript = (msgs) => msgs.map((m) => `<div class="msg ${esc(m.role)}">${m.role === 'note' ? `<b class="small">📝 Note · ${esc(m.data?.author || '')}: </b>` : ''}${m.role === 'liveAgent' ? `<b class="small">${esc(m.data?.agentName || 'Agent')}: </b>` : ''}${esc(m.text)}${richHtml(m.data?.richMedia, false)}${m.data?.quickReplies ? `<div class="qrs">${m.data.quickReplies.map((q) => `<button disabled>${esc(q)}</button>`).join('')}</div>` : ''}${m.data?.sources ? `<div class="small muted">📚 ${m.data.sources.map((x) => esc(x.title)).join(', ')}</div>` : ''}<div class="meta">${esc(m.role)} · ${new Date(m.ts).toLocaleTimeString()}${m.nlu?.intent ? ` · <span class="pill intent">${esc(m.nlu.intent)} ${m.nlu.score ?? ''}</span>` : ''}${m.nlu?.slots?.length ? ` · slots: ${esc(m.nlu.slots.join(', '))}` : ''}</div></div>`).join('');
 
-  // ---------------- live inbox ----------------
+  // ---------------- live inbox (v2) ----------------
   VIEWS.inbox = async (id) => {
-    let rows = await api('GET', '/conversations?status=handover,human');
+    SETTINGS = await api('GET', '/settings');
+    const F = JSON.parse(sessionStorage.getItem('mcb_inbox') || '{"who":"all","queue":""}');
+    const load = () => api('GET', `/conversations?status=handover,human${F.queue ? '&queue=' + encodeURIComponent(F.queue) : ''}${F.who !== 'all' ? '&assignee=' + F.who : ''}`);
+    let rows = await load();
     let sel = id || rows[0]?.id || null;
-    let shownStatus = null;
-    const agentName = localStorage.getItem('mcb_agent_name') || ME?.name || 'Agent';
-    view().innerHTML = `<div class="page-hd"><h1>Live Inbox</h1><span class="muted">Conversations handed over to human agents</span><span class="sp"></span><label class="row" style="margin:0">Your name<input id="agName" value="${esc(agentName)}" style="width:140px;margin:0"></label></div>
+    let shownStatus = null, noteMode = false, canned = [], profile = null;
+    canned = await api('GET', '/cannedResponses').catch(() => []);
+    view().innerHTML = `<div class="page-hd"><h1>Live Inbox</h1><span class="sp"></span>
+        <div class="tabs" id="who">${[['all', 'All'], ['unassigned', 'Unassigned'], ['me', 'Mine']].map(([k, l]) => `<button data-who="${k}" class="${F.who === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <select id="queueSel" style="width:180px;margin:0"><option value="">All queues</option>${SETTINGS.queues.map((q) => `<option ${F.queue === q ? 'selected' : ''}>${esc(q)}</option>`).join('')}</select></div>
       <div class="inbox"><div class="card inbox-list" id="ilist"></div><div class="card" id="ichat"></div></div>`;
-    $('#agName').onchange = (e) => localStorage.setItem('mcb_agent_name', e.target.value);
+    const saveF = () => { sessionStorage.setItem('mcb_inbox', JSON.stringify(F)); route(); };
+    $$('[data-who]').forEach((b) => (b.onclick = () => { F.who = b.dataset.who; saveF(); }));
+    $('#queueSel').onchange = (e) => { F.queue = e.target.value; saveF(); };
+    const waitFor = (c) => { const m = (Date.now() - new Date(c.handover?.requestedAt || c.updatedAt)) / 60000; return m < 1 ? '<1m' : `${Math.round(m)}m`; };
     const renderList = () => {
-      $('#ilist').innerHTML = rows.map((c) => `<div class="item ${c.id === sel ? 'sel' : ''}" data-c="${esc(c.id)}"><div class="row"><b style="flex:1">${esc(c.userId)}</b><span class="pill ${c.status}">${c.status === 'handover' ? 'waiting' : 'active'}</span></div>
-        <div class="small muted">${esc(c.channel)} · ${ago(c.updatedAt)}</div><div class="small">${esc((c.lastMessage?.text || '').slice(0, 70))}</div></div>`).join('') || '<div class="empty">🎉 Inbox is empty</div>';
+      $('#ilist').innerHTML = rows.map((c) => `<div class="item ${c.id === sel ? 'sel' : ''}" data-c="${esc(c.id)}"><div class="row"><b style="flex:1">${esc(c.userId)}</b><span class="pill ${c.status}">${c.status === 'handover' ? 'waiting ' + waitFor(c) : 'active'}</span></div>
+        <div class="small muted">${esc(c.channel)} · <span class="pill q">${esc(c.handover?.queue || 'default')}</span>${c.locale ? ` · ${esc(c.locale.toUpperCase())}` : ''}${c.handover?.assignee ? ` · 👤 ${esc(c.handover.assignee)}` : ''}</div>
+        <div class="small">${esc((c.lastMessage?.text || '').slice(0, 70))}</div></div>`).join('') || '<div class="empty">🎉 Inbox is empty</div>';
       $$('[data-c]').forEach((el) => (el.onclick = () => { sel = el.dataset.c; renderList(); renderChat(); }));
     };
+    const fillTemplate = (t) => t.replace(/\{\{\s*profile\.(\w+)\s*\}\}/g, (_, k) => profile?.data?.[k] || '').replace(/\s+,/g, ',').replace(/Hi\s+,/g, 'Hi,');
     const renderChat = safe(async () => {
       if (!sel) { $('#ichat').innerHTML = '<div class="empty">Select a conversation</div>'; return; }
       const c = await api('GET', '/conversations/' + sel);
       shownStatus = c.status;
-      $('#ichat').innerHTML = `<div class="row" style="margin-bottom:10px"><div style="flex:1"><b>${esc(c.userId)}</b> <span class="pill ${c.status}">${c.status}</span><div class="small muted">${esc(c.channel)} · started ${fmt(c.createdAt)}${c.handover?.reason ? ' · reason: ' + esc(c.handover.reason) : ''}</div>${c.handover?.summary ? `<div class="small">📝 ${esc(c.handover.summary)}</div>` : ''}</div>
-        ${c.status === 'handover' ? '<button class="btn" id="take">Accept</button>' : ''}<button class="btn" id="rel">Return to bot</button><button class="btn danger" id="cls">Close</button></div>
+      profile = c.profileId ? await api('GET', '/profiles/' + c.profileId).catch(() => null) : null;
+      const h = c.handover || {};
+      $('#ichat').innerHTML = `<div class="row" style="margin-bottom:8px;align-items:flex-start"><div style="flex:1"><b>${esc(profile?.data?.firstName || c.userId)}</b> <span class="pill ${c.status}">${c.status}</span> <span class="pill q">${esc(h.queue || 'default')}</span>${c.locale ? ` <span class="pill">${esc(c.locale.toUpperCase())}</span>` : ''}
+          <div class="small muted">${esc(c.channel)} · started ${fmt(c.createdAt)}${h.reason ? ' · reason: ' + esc(h.reason) : ''}${h.assignee ? ' · assigned to ' + esc(h.assignee) : ' · unassigned'}</div></div>
+          ${h.assigneeId === ME.id ? '' : '<button class="btn sm" id="assignMe">Assign to me</button>'}${c.status === 'handover' ? '<button class="btn sm primary" id="take">Accept</button>' : ''}<button class="btn sm" id="rel">Return to bot</button><button class="btn sm danger" id="cls">Close</button></div>
+        <div class="copilot"><div class="row"><b class="small" style="flex:1">✨ Copilot summary</b><button class="btn xs" id="resum">↻</button></div><div id="sumText" class="small">${esc(h.aiSummary || h.summary || 'Generating…')}</div></div>
         <div class="transcript" id="tr">${transcript(c.messages)}</div>
-        <details style="margin:8px 0"><summary class="small">Context</summary><pre class="code small">${esc(JSON.stringify(c.context, null, 2))}</pre></details>
-        <form id="rf" class="pg-form"><input id="rtext" placeholder="Reply as ${esc($('#agName').value)}…" autocomplete="off"><button class="btn primary">Send</button></form>`;
+        <div id="cannedBox" class="canned hidden"></div>
+        <form id="rf" class="reply-box ${noteMode ? 'note' : ''}"><textarea id="rtext" rows="2" placeholder="${noteMode ? 'Internal note (not sent to the customer)…' : 'Reply… type / for canned responses'}"></textarea>
+          <div class="row"><button type="button" class="btn sm" id="suggest">✨ Suggest reply</button><label class="chk small" style="margin:0"><input type="checkbox" id="noteMode" ${noteMode ? 'checked' : ''}>Internal note</label><span class="sp" style="flex:1"></span><button class="btn primary sm">${noteMode ? 'Add note' : 'Send'}</button></div>
+          <div id="sugSrc" class="small muted"></div></form>`;
       const tr = $('#tr'); tr.scrollTop = tr.scrollHeight;
-      const name = () => $('#agName').value || 'Agent';
-      $('#take') && ($('#take').onclick = safe(async () => { await api('POST', `/conversations/${sel}/takeover`, { agentName: name() }); }));
+      if (!h.aiSummary && !h.summary) api('POST', `/conversations/${sel}/copilot/summary`).then((r) => { if ($('#sumText')) $('#sumText').textContent = r.summary; }).catch(() => {});
+      $('#resum').onclick = safe(async () => { $('#sumText').textContent = '…'; $('#sumText').textContent = (await api('POST', `/conversations/${sel}/copilot/summary`)).summary; });
+      $('#assignMe') && ($('#assignMe').onclick = safe(async () => { await api('POST', `/conversations/${sel}/assign`, {}); rows = await load(); renderList(); renderChat(); }));
+      $('#take') && ($('#take').onclick = safe(async () => { await api('POST', `/conversations/${sel}/takeover`, {}); }));
       $('#rel').onclick = safe(async () => { await api('POST', `/conversations/${sel}/release`); rows = rows.filter((r) => r.id !== sel); sel = rows[0]?.id || null; renderList(); renderChat(); });
-      $('#cls').onclick = safe(async () => { await api('POST', `/conversations/${sel}/close`); rows = rows.filter((r) => r.id !== sel); sel = rows[0]?.id || null; renderList(); renderChat(); });
-      $('#rf').onsubmit = safe(async (e) => { e.preventDefault(); const t = $('#rtext').value.trim(); if (!t) return; $('#rtext').value = ''; await api('POST', `/conversations/${sel}/reply`, { text: t, agentName: name() }); });
+      $('#cls').onclick = safe(async () => { await api('POST', `/conversations/${sel}/close`); toast(SETTINGS.csat.enabled ? 'Closed — CSAT survey sent' : 'Closed'); rows = rows.filter((r) => r.id !== sel); sel = rows[0]?.id || null; renderList(); renderChat(); });
+      $('#noteMode').onchange = (e) => { noteMode = e.target.checked; $('#rf').classList.toggle('note', noteMode); $('#rtext').placeholder = noteMode ? 'Internal note (not sent to the customer)…' : 'Reply… type / for canned responses'; $('#rf button.primary').textContent = noteMode ? 'Add note' : 'Send'; };
+      $('#suggest').onclick = safe(async () => { $('#suggest').textContent = '…'; const r = await api('POST', `/conversations/${sel}/copilot/suggest`); $('#rtext').value = r.suggestion; $('#sugSrc').textContent = r.sources?.length ? '📚 ' + r.sources.map((x) => x.title).join(', ') : ''; $('#suggest').textContent = '✨ Suggest reply'; $('#rtext').focus(); });
+      const box = $('#cannedBox');
+      $('#rtext').oninput = (e) => {
+        const v = e.target.value;
+        if (!v.startsWith('/')) { box.classList.add('hidden'); return; }
+        const q = v.slice(1).toLowerCase();
+        const hits = canned.filter((x) => !q || x.shortcut?.toLowerCase().startsWith(q) || x.title.toLowerCase().includes(q)).slice(0, 6);
+        box.innerHTML = hits.map((x, i) => `<div class="cr" data-cr="${i}"><b>/${esc(x.shortcut || '')}</b> ${esc(x.title)} <span class="muted small">${esc(x.text.slice(0, 60))}</span></div>`).join('') || '<div class="muted small">No canned responses</div>';
+        box.classList.remove('hidden');
+        $$('[data-cr]', box).forEach((d) => (d.onclick = () => { $('#rtext').value = fillTemplate(hits[d.dataset.cr].text); box.classList.add('hidden'); $('#rtext').focus(); }));
+      };
+      $('#rtext').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !box.classList.contains('hidden') === false) { e.preventDefault(); $('#rf').requestSubmit(); } };
+      $('#rf').onsubmit = safe(async (e) => {
+        e.preventDefault(); const t = $('#rtext').value.trim(); if (!t) return; $('#rtext').value = ''; $('#sugSrc').textContent = '';
+        await api('POST', `/conversations/${sel}/${noteMode ? 'note' : 'reply'}`, { text: t });
+      });
       $('#rtext').focus();
     });
     renderList(); renderChat();
     const onEvt = async (type, d) => {
-      if (type === 'conversation') { const nu = await api('GET', '/conversations?status=handover,human'); const changed = nu.length !== rows.length; rows = nu; renderList(); if (d.conversation?.id === sel && (changed || d.conversation.status !== shownStatus)) renderChat(); }
+      if (type === 'conversation') { const nu = await load(); const changed = nu.length !== rows.length; rows = nu; renderList(); if (d.conversation?.id === sel && (changed || d.conversation.status !== shownStatus)) renderChat(); else if (d.conversation?.id === sel && d.conversation.handover?.aiSummary && $('#sumText')) $('#sumText').textContent = d.conversation.handover.aiSummary; }
       if (type === 'message' && d.conversationId === sel) { const tr = $('#tr'); if (tr) { tr.insertAdjacentHTML('beforeend', transcript([d.message])); tr.scrollTop = tr.scrollHeight; } }
     };
     listeners.add(onEvt); cleanup = () => listeners.delete(onEvt);
+  };
+
+  // ---------------- project settings ----------------
+  VIEWS.settings = async () => {
+    const [st, agents, canned] = await Promise.all([api('GET', '/settings'), api('GET', '/agents'), api('GET', '/cannedResponses')]);
+    const langs = META.languages || { en: 'English' };
+    const agOpt = (v) => `<option value="">— first agent —</option>${agents.map((a) => `<option value="${esc(a.id)}" ${a.id === v ? 'selected' : ''}>${esc(a.name)} (${esc(a.llm?.provider || 'mock')})</option>`).join('')}`;
+    view().innerHTML = `<div class="page-hd"><h1>Project settings</h1><span class="sp"></span><button class="btn primary" id="saveSet">Save</button></div>
+      <div class="grid g2">
+        <div class="card"><h2>🌐 Languages</h2>
+          <label>Default language<select id="defLoc">${Object.entries(langs).map(([k, n]) => `<option value="${k}" ${k === st.defaultLocale ? 'selected' : ''}>${esc(n)} (${k})</option>`).join('')}</select></label>
+          <b class="small">Supported languages</b><div class="chips" style="margin:6px 0 12px">${Object.entries(langs).map(([k, n]) => `<label class="chip"><input type="checkbox" class="loc" value="${k}" ${st.locales.includes(k) ? 'checked' : ''}>${esc(n)}</label>`).join('')}</div>
+          <label class="chk"><input type="checkbox" id="autoTr" ${st.autoTranslate ? 'checked' : ''}>Auto-translate content that has no translation (needs a real LLM)</label>
+          <label>Translation LLM from agent<select id="trAgent">${agOpt(st.translationAgentId)}</select></label>
+          <p class="muted small">The customer's language is detected from their messages (or set with <code>data-lang="vi"</code> on the webchat script). Translate node texts in the flow editor using the language tabs in the node panel.</p></div>
+        <div class="card"><h2>🎧 Live agents</h2>
+          <label>Queues <span class="hint">comma separated — used by Handover nodes and agents</span><input id="queues" value="${esc(st.queues.join(', '))}"></label>
+          <label>Copilot LLM from agent <span class="hint">summaries & suggested replies</span><select id="cpAgent">${agOpt(st.copilotAgentId)}</select></label>
+          <label class="chk"><input type="checkbox" id="csatOn" ${st.csat.enabled ? 'checked' : ''}>Ask for a CSAT rating (1–5) when an agent closes a conversation</label>
+          <label>CSAT question<input id="csatQ" value="${esc(st.csat.question)}"></label>
+          <label>Thank-you message<input id="csatT" value="${esc(st.csat.thanks)}"></label></div>
+      </div>
+      <div class="card"><div class="row"><h2 style="flex:1;margin:0">💬 Canned responses</h2><button class="btn sm" id="addCr">+ Add</button></div><p class="muted small">Agents type <code>/shortcut</code> in the inbox. <code>{{profile.firstName}}</code> is filled in automatically.</p>
+        <table><tr><th>Shortcut</th><th>Title</th><th>Text</th><th></th></tr>${canned.map((c) => `<tr><td><code>/${esc(c.shortcut || '')}</code></td><td>${esc(c.title)}</td><td class="small">${esc(c.text)}</td><td style="white-space:nowrap"><button class="btn xs" data-edcr="${esc(c.id)}">Edit</button> <button class="btn xs danger" data-delcr="${esc(c.id)}">×</button></td></tr>`).join('') || '<tr><td class="muted">None yet</td></tr>'}</table></div>`;
+    $('#saveSet').onclick = safe(async () => {
+      await api('PUT', '/settings', { defaultLocale: $('#defLoc').value, locales: $$('.loc:checked').map((x) => x.value), autoTranslate: $('#autoTr').checked, translationAgentId: $('#trAgent').value || null, copilotAgentId: $('#cpAgent').value || null, queues: $('#queues').value.split(',').map((x) => x.trim()).filter(Boolean), csat: { enabled: $('#csatOn').checked, question: $('#csatQ').value, thanks: $('#csatT').value } });
+      toast('Settings saved'); route();
+    });
+    const crForm = (c = {}) => modal(c.id ? 'Edit canned response' : 'New canned response', `<label>Title<input id="cr_t" value="${esc(c.title || '')}"></label><label>Shortcut<input id="cr_s" value="${esc(c.shortcut || '')}" placeholder="e.g. hours"></label><label>Text<textarea id="cr_x" style="min-height:100px">${esc(c.text || '')}</textarea></label>`, { okText: 'Save', onOk: async (m) => {
+      const body = { title: $('#cr_t', m).value, shortcut: $('#cr_s', m).value.replace(/^\//, ''), text: $('#cr_x', m).value };
+      if (c.id) await api('PUT', '/cannedResponses/' + c.id, body); else await api('POST', '/cannedResponses', body); route();
+    } });
+    $('#addCr').onclick = () => crForm();
+    $$('[data-edcr]').forEach((b) => (b.onclick = () => crForm(canned.find((x) => x.id === b.dataset.edcr))));
+    $$('[data-delcr]').forEach((b) => (b.onclick = safe(async () => { await api('DELETE', '/cannedResponses/' + b.dataset.delcr); route(); })));
   };
 
   // ---------------- conversations ----------------
@@ -709,7 +821,7 @@
       view().innerHTML = `<div class="page-hd"><a href="#/conversations">← Conversations</a><h1>${esc(c.userId)}</h1><span class="pill ${c.status}">${c.status}</span><span class="sp"></span>
         ${['handover', 'human'].includes(c.status) ? `<a class="btn" href="#/inbox/${esc(c.id)}">Open in inbox</a>` : '<button class="btn" id="take">Take over</button>'}<button class="btn" id="mkTest">🧪 Create test</button><button class="btn danger" id="del">Delete</button></div>
         <div class="grid g2"><div class="card"><h2>Transcript</h2><div class="transcript">${transcript(c.messages)}</div></div>
-        <div><div class="card"><h2>Details</h2><table><tr><td class="muted">Channel</td><td>${esc(c.channel)}</td></tr><tr><td class="muted">Endpoint</td><td>${esc(c.endpointId)}</td></tr><tr><td class="muted">Target</td><td>${esc(c.target?.type)}: ${esc(c.target?.id)}</td></tr><tr><td class="muted">Started</td><td>${fmt(c.createdAt)}</td></tr><tr><td class="muted">Handovers</td><td>${c.handoverCount || 0}</td></tr></table></div>
+        <div><div class="card"><h2>Details</h2><table><tr><td class="muted">Channel</td><td>${esc(c.channel)}</td></tr><tr><td class="muted">Endpoint</td><td>${esc(c.endpointId)}</td></tr><tr><td class="muted">Target</td><td>${esc(c.target?.type)}: ${esc(c.target?.id)}</td></tr><tr><td class="muted">Started</td><td>${fmt(c.createdAt)}</td></tr><tr><td class="muted">Handovers</td><td>${c.handoverCount || 0}</td></tr><tr><td class="muted">Language</td><td>${esc(c.locale || '—')}</td></tr><tr><td class="muted">CSAT</td><td>${c.rating?.score ? '⭐'.repeat(c.rating.score) + ` (${c.rating.score}/5)` : '—'}</td></tr>${c.activeAgents && Object.keys(c.activeAgents).length ? `<tr><td class="muted">Active AI agents</td><td class="small">${esc(JSON.stringify(c.activeAgents))}</td></tr>` : ''}</table></div>
         <div class="card"><h2>Context</h2><pre class="code">${esc(JSON.stringify(c.context, null, 2))}</pre></div>
         <div class="card"><h2>Execution trace</h2><pre class="code">${esc(JSON.stringify(c.trace.slice(-10), null, 2))}</pre></div></div></div>`;
       $('#take') && ($('#take').onclick = safe(async () => { await api('POST', `/conversations/${id}/takeover`, { agentName: localStorage.getItem('mcb_agent_name') || ME?.name || 'Agent' }); go('/inbox/' + id); }));

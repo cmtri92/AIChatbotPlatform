@@ -110,6 +110,7 @@ function mockChat({ messages, tools }) {
       }
       return { content: "I couldn't find that in my knowledge base. I can connect you with a human agent if you'd like.", toolCalls: [] };
     }
+    if (last.name === 'handover_to_agent') return { content: "Let me bring in our specialist for this — one moment.", toolCalls: [] };
     if (last.name === 'handover_to_human') return { content: "I'm connecting you with a human agent now — one moment please.", toolCalls: [] };
     if (last.name === 'exit_agent') return { content: '', toolCalls: [] };
     return { content: `Done: ${String(last.content).slice(0, 200)}`, toolCalls: [] };
@@ -120,8 +121,27 @@ function mockChat({ messages, tools }) {
   if (names.has('handover_to_human') && /\b(human|real person|live agent|representative|operator)\b/.test(text)) return call('handover_to_human', { reason: 'User asked for a human' });
   if (names.has('exit_agent') && /\b(bye|goodbye|that'?s all|nothing else|main menu)\b/.test(text)) return call('exit_agent', { summary: 'User finished' });
   if (/^(hi|hello|hey|good (morning|afternoon|evening))\b/.test(text)) return { content: 'Hi there! How can I help you today?', toolCalls: [] };
-  const custom = tools.find((t) => !['knowledge_search', 'handover_to_human', 'exit_agent', 'update_context'].includes(t.name) && text.includes(t.name.replace(/_/g, ' ')));
-  if (custom) return call(custom.name, {});
+  // AI-to-AI handover: pick a specialist whose description shares a significant word with the message
+  const ho = tools.find((t) => t.name === 'handover_to_agent');
+  if (ho) {
+    for (const line of String(ho.description).split('\n').filter((l) => l.startsWith('- '))) {
+      const m = /^- ([^:]+): (.*)$/.exec(line); if (!m) continue;
+      const words = m[2].toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 6);
+      if (words.some((w) => text.includes(w))) return call('handover_to_agent', { agentId: m[1].trim(), reason: `Customer said: ${raw}` });
+    }
+  }
+  // custom / MCP tools: called when the message mentions the tool name (or its last words)
+  const custom = tools.find((t) => {
+    if (['knowledge_search', 'handover_to_human', 'handover_to_agent', 'exit_agent', 'update_context'].includes(t.name)) return false;
+    const w = t.name.toLowerCase().split('_');
+    for (let i = 0; i < w.length - 1; i++) if (text.includes(w.slice(i).join(' '))) return true;
+    return false;
+  });
+  if (custom) {
+    const args = {};
+    for (const [k, p] of Object.entries(custom.parameters?.properties || {})) if (p.type === 'string' || !p.type) args[k] = raw;
+    return call(custom.name, args);
+  }
   if (names.has('knowledge_search') && text.length > 3) return call('knowledge_search', { query: raw });
   return { content: `You said: "${raw}". (Mock LLM — set a real provider on this agent for intelligent answers.)`, toolCalls: [] };
 }

@@ -202,13 +202,13 @@ const step = async (name, fn) => { await fn(); passed++; console.log('  ✓', na
     });
 
     console.log('Simulator');
-    await step('run all: 3 scripted tests pass, persona needs a real LLM', async () => {
+    await step('run all: 5 scripted tests pass, persona needs a real LLM', async () => {
       const f = (await as(adminTok, 'GET', `/api/flows/${main.id}`)).body; // restore greeting
       f.nodes.find((n) => n.id === 'greet').config.text = "Hi! I'm Ava, the virtual assistant for AutoCare Service Center 🚗";
       await as(adminTok, 'PUT', `/api/flows/${main.id}`, { nodes: f.nodes });
       const r = (await as(builderTok, 'POST', '/api/simulations/run-all')).body;
       const bad = r.runs.filter((x) => x.status === 'failed');
-      assert.equal(r.passed, 3, JSON.stringify(bad)); assert.equal(r.errors, 1);
+      assert.equal(r.passed, 5, JSON.stringify(bad)); assert.equal(r.errors, 1);
       assert.equal((await as(adminTok, 'GET', '/api/conversations?channel=simulator')).body.length, 0, 'simulator cleans up');
     });
     await step('failing assertion is reported per step', async () => {
@@ -236,6 +236,119 @@ const step = async (name, fn) => { await fn(); passed++; console.log('  ✓', na
       assert.equal((await as(adminTok, 'POST', `/api/flows/${main.id}/nlu`, { text: 'what are your opening hours' })).body.intent, 'opening_hours');
       await as(adminTok, 'POST', '/api/insights/unrecognized/ignore', { text: 'something else' });
       assert.ok(!(await as(adminTok, 'GET', '/api/insights/unrecognized')).body.some((u) => u.text === 'something else'));
+    });
+
+    // ---------------- Phase 3 ----------------
+    const restSay = (userId, text) => fetch(`${base}/ep/${rest.id}/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId, text }) }).then((x) => x.json());
+    console.log('Multi-language');
+    await step('Vietnamese is detected and localized content is used', async () => {
+      const r = await chatAs('vi1', 'xin chào'); assert.match(texts(r), /Xin chào! Mình là Ava/); assert.ok(r.outputs.at(-1).data.quickReplies.includes('Đặt lịch bảo dưỡng'));
+      const r2 = await chatAs('vi1', 'Đặt lịch bảo dưỡng'); assert.match(texts(r2), /Tên của bạn là gì/);
+      await chatAs('vi1', 'Minh');
+      // "bảo dưỡng" already filled the SERVICE slot (General maintenance) -> straight to the date
+      const r4 = await chatAs('vi1', 'Toyota Vios'); assert.match(texts(r4), /hẹn ngày nào/); assert.equal(r4.outputs[0].data.richMedia.buttonText, 'Chọn ngày');
+      assert.match(texts(await chatAs('vi1', 'ngày mai')), /email/);
+      const g = await chatAs('vi2', 'xin chào'); const g2 = await chatAs('vi2', 'Đặt lịch'); await chatAs('vi2', 'Hoa'); const g3 = await chatAs('vi2', 'Mazda 3');
+      assert.ok(g3.outputs.some((o) => o.data?.richMedia?.items?.[0]?.title.includes('Thay dầu')), 'localized gallery');
+    });
+    await step('English customers still get English', async () => { assert.match(texts(await chatAs('en1', 'hello there')), /virtual assistant/); });
+
+    console.log('xApps');
+    await step('xApp: form opens, validates, submits, resumes the flow', async () => {
+      await chatAs('xa1', 'hi');
+      const r = await chatAs('xa1', 'I want to file a warranty claim');
+      const rm = r.outputs.find((o) => o.data?.richMedia?.type === 'xapp').data.richMedia;
+      const xurl = rm.url.startsWith('http') ? rm.url : base + rm.url;
+      const page = await fetch(xurl);
+      assert.equal(page.status, 200); assert.match(page.headers.get('content-security-policy'), /sandbox/);
+      const html = await page.text(); assert.match(html, /Warranty claim/); assert.match(html, /Original invoice number/);
+      const submit = (data) => fetch(xurl + '/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data }) });
+      assert.equal((await submit({ fullName: 'Tri' })).status, 400);
+      const ok = await submit({ fullName: 'Tri', email: 'tri@example.com', invoiceNumber: 'INV-1', issue: 'Brakes squeak again', urgency: 'High', evil: 'x' });
+      assert.equal(ok.status, 200); assert.match(texts(await ok.json()), /WC-\d{6}/);
+      assert.equal((await submit({ fullName: 'Tri' })).status, 410, 'one-time session');
+      const c = (await as(adminTok, 'GET', '/api/conversations')).body.find((x) => x.goals?.includes('warranty_claim_submitted'));
+      assert.ok(c); assert.equal((await as(adminTok, 'GET', `/api/conversations/${c.id}`)).body.context.claim.evil, undefined);
+    });
+
+    console.log('MCP tools & AI-to-AI handover');
+    await step('agent calls a tool on an MCP server', async () => {
+      const r = await restSay('mcp1', 'please check recalls for VIN 1HGCM82633A004352');
+      assert.match(texts(r), /VIN 1HGCM82633A004352/);
+    });
+    await step('agent hands over to a specialist agent, who keeps the conversation', async () => {
+      const r = await restSay('ho1', 'my repair failed again, is it covered by warranty?');
+      assert.match(texts(r), /specialist/); assert.match(texts(r), /12-month/);
+      const c = (await as(adminTok, 'GET', `/api/conversations/${r.conversationId}`)).body;
+      const kai = (await as(adminTok, 'GET', '/api/agents')).body.find((a) => a.name === 'Kai');
+      assert.equal(c.activeAgents.endpoint, kai.id);
+      assert.ok(c.trace.some((t) => t.steps.some((x) => x.type === 'agentHandoff')));
+    });
+
+    console.log('Live inbox v2');
+    let ic;
+    await step('handover lands in a queue with an AI case summary', async () => {
+      await chatAs('inb1', 'hi'); await chatAs('inb1', 'Book a service'); await chatAs('inb1', 'Lan'); await chatAs('inb1', 'Honda City');
+      await chatAs('inb1', 'Talk to a human');
+      // the slot question doesn't understand -> escalation after 3 tries
+      await chatAs('inb1', 'hmm'); await chatAs('inb1', 'what');
+      await new Promise((r) => setTimeout(r, 100));
+      const q = (await as(adminTok, 'GET', '/api/conversations?status=handover&queue=service-advisors')).body;
+      ic = q.find((c) => c.userId === 'inb1'); assert.ok(ic, 'in service-advisors queue');
+      assert.ok((await as(adminTok, 'GET', `/api/conversations/${ic.id}`)).body.handover.aiSummary);
+    });
+    await step('copilot suggests a reply; notes stay internal', async () => {
+      const sug = (await as(agentTok, 'POST', `/api/conversations/${ic.id}/copilot/suggest`)).body;
+      assert.ok(sug.suggestion.length > 5);
+      assert.equal((await as(agentTok, 'POST', `/api/conversations/${ic.id}/note`, { text: 'VIP customer' })).status, 200);
+      const h = await fetch(`${base}/ep/${web.id}/webchat/history?sessionId=inb1`).then((x) => x.json());
+      assert.ok(!h.messages.some((m) => m.text === 'VIP customer'));
+    });
+    await step('assignment filters, canned responses, CSAT after close', async () => {
+      await as(agentTok, 'POST', `/api/conversations/${ic.id}/assign`, {});
+      assert.ok((await as(agentTok, 'GET', '/api/conversations?status=handover,human&assignee=me')).body.some((c) => c.id === ic.id));
+      assert.equal((await as(agentTok, 'GET', '/api/cannedResponses')).body.length, 4);
+      assert.equal((await as(agentTok, 'POST', '/api/cannedResponses', { title: 'x', text: 'y' })).status, 403);
+      await as(agentTok, 'POST', `/api/conversations/${ic.id}/reply`, { text: 'Hi Lan, I can help.' });
+      await as(agentTok, 'POST', `/api/conversations/${ic.id}/close`);
+      const h = await fetch(`${base}/ep/${web.id}/webchat/history?sessionId=inb1`).then((x) => x.json());
+      assert.ok(h.messages.at(-1).data?.csat);
+      const r = await chatAs('inb1', '5'); assert.match(texts(r), /Thank you for your feedback/);
+      const a = (await as(adminTok, 'GET', '/api/analytics')).body;
+      assert.equal(a.csat.avg, 5); assert.ok(a.agents.some((x) => x.name === 'agent' && x.avgCsat === 5));
+    });
+    await step('project settings: builders edit, agents read', async () => {
+      assert.equal((await as(builderTok, 'PUT', '/api/settings', { locales: ['en', 'vi', 'fr'] })).body.locales.length, 3);
+      assert.equal((await as(agentTok, 'PUT', '/api/settings', { locales: ['en'] })).status, 403);
+      assert.equal((await as(agentTok, 'GET', '/api/settings')).body.csat.enabled, true);
+    });
+
+    console.log('Channels: Messenger, Zalo, Teams');
+    const crypto = require('crypto');
+    const mkEp = async (channel, config) => (await as(adminTok, 'POST', '/api/endpoints', { name: channel, channel, target: { type: 'flow', id: main.id }, config })).body;
+    await step('Messenger: verify token + signed webhook', async () => {
+      const ep = await mkEp('messenger', { verifyToken: 'vt', appSecret: 'shh' });
+      assert.equal(await (await fetch(`${base}/ep/${ep.id}/messenger?hub.mode=subscribe&hub.verify_token=vt&hub.challenge=42`)).text(), '42');
+      const body = JSON.stringify({ entry: [{ messaging: [{ sender: { id: 'fb1' }, message: { text: 'hi' } }] }] });
+      const post = (sig) => fetch(`${base}/ep/${ep.id}/messenger`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig }, body });
+      assert.equal((await post('sha256=bad')).status, 401);
+      assert.equal((await post('sha256=' + crypto.createHmac('sha256', 'shh').update(body).digest('hex'))).status, 200);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.ok((await as(adminTok, 'GET', '/api/conversations?channel=messenger')).body.length);
+    });
+    await step('Zalo OA: user_send_text webhook', async () => {
+      const ep = await mkEp('zalo', {});
+      const r = await fetch(`${base}/ep/${ep.id}/zalo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event_name: 'user_send_text', sender: { id: 'z1' }, message: { text: 'xin chào' }, timestamp: '1' }) });
+      assert.equal(r.status, 200); await new Promise((x) => setTimeout(x, 80));
+      const c = (await as(adminTok, 'GET', '/api/conversations?channel=zalo')).body[0];
+      assert.match(c.lastMessage.text, /Mình có thể giúp gì/);
+    });
+    await step('Teams: activity stored with conversation reference', async () => {
+      const ep = await mkEp('teams', {});
+      await fetch(`${base}/ep/${ep.id}/teams`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'message', text: '<at>Bot</at> hi', serviceUrl: 'https://smba.trafficmanager.net/emea/', conversation: { id: 'a:1' }, from: { id: 'u1', name: 'An' }, recipient: { id: 'b1' } }) });
+      await new Promise((x) => setTimeout(x, 80));
+      const c = (await as(adminTok, 'GET', '/api/conversations?channel=teams')).body[0];
+      assert.equal((await as(adminTok, 'GET', `/api/conversations/${c.id}`)).body.channelData.conversationId, 'a:1');
     });
     console.log(`\nAll ${passed} checks passed.`);
   } catch (e) {

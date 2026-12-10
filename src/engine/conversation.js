@@ -5,7 +5,7 @@ const { bus } = require('../bus');
 const { runFlowTurn } = require('./flowEngine');
 const profiles = require('./profiles');
 const { R, runWith } = require('./resolver');
-const { runAgent } = require('./agentRunner');
+const { runAgentChain } = require('./agentRunner');
 
 const MAX_MESSAGES = 1000;
 
@@ -40,7 +40,7 @@ function summary(c) {
   const last = c.messages[c.messages.length - 1];
   return {
     id: c.id, projectId: c.projectId, endpointId: c.endpointId, snapshotId: c.snapshotId, channel: c.channel, userId: c.userId, status: c.status,
-    target: c.target, handover: c.handover, messageCount: c.messages.length, goals: (c.goals || []).map((g) => g.name), profileId: c.profileId,
+    target: c.target, handover: c.handover, messageCount: c.messages.length, goals: (c.goals || []).map((g) => g.name), profileId: c.profileId, rating: c.rating?.score || null, locale: c.locale || null,
     lastMessage: last ? { role: last.role, text: last.text, ts: last.ts } : null, createdAt: c.createdAt, updatedAt: c.updatedAt,
   };
 }
@@ -48,9 +48,11 @@ function summary(c) {
 function startHandover(conv, control = {}) {
   conv.status = 'handover';
   conv.handoverCount = (conv.handoverCount || 0) + 1;
-  conv.handover = { requestedAt: store.now(), reason: control.reason || '', summary: control.summary || '', assignee: null };
+  conv.handover = { requestedAt: store.now(), queue: control.queue || 'default', reason: control.reason || '', summary: control.summary || '', assignee: null, assigneeId: null };
   addMessage(conv, { role: 'system', text: `Handover requested${control.reason ? `: ${control.reason}` : ''}` });
   bus.emit('conversation', { type: 'handover', conversation: summary(conv) });
+  // Copilot: AI case summary for the human agent (async, best effort)
+  require('./copilot').summarize(conv).then((s) => { if (conv.handover) { conv.handover.aiSummary = s; store.touch(conv); bus.emit('conversation', { type: 'updated', conversation: summary(conv) }); } }).catch(() => {});
 }
 
 async function runBot(conv, input) {
@@ -60,9 +62,8 @@ async function runBot(conv, input) {
     return { outputs: r.outputs, control: r.control, trace: r.trace };
   }
   if (target.type === 'agent') {
-    const agent = R().get('agents', target.id);
-    if (!agent) throw new Error('AI Agent not found');
-    const r = await runAgent({ agent, conversation: conv, userText: input.text });
+    conv.locale = require('./i18n').resolveLocale(conv, input.text, input.data);
+    const r = await runAgentChain({ agentId: target.id, conversation: conv, userText: input.text, scopeKey: 'endpoint' });
     return { outputs: r.outputs.map((text) => ({ text })), control: r.control, trace: r.trace };
   }
   throw new Error('Endpoint has no target');
@@ -72,10 +73,25 @@ async function runBot(conv, input) {
  * Process one inbound user message.
  * @returns {Promise<{conversation, outputs: Array<{text,data}>}>}
  */
-async function handleInbound({ endpoint, externalId, userId, text, data, profile, channel }) {
+async function handleInbound({ endpoint, externalId, userId, text, data, profile, channel, channelData }) {
   const conv = findOrCreate({ endpoint, channel, externalId, userId, profile });
+  if (channelData) conv.channelData = channelData;
   // keep target in sync with endpoint config for new turns
   conv.target = endpoint.target;
+  // CSAT survey answer after a closed live-agent conversation
+  if (conv.state?.awaitingCsat) {
+    conv.state.awaitingCsat = false;
+    const t = String(text || '').trim();
+    const score = /^[1-5]\b/.test(t) ? Number(t[0]) : (t.match(/⭐/g) || []).length;
+    if (score >= 1 && score <= 5) {
+      addMessage(conv, { role: 'user', text: t });
+      conv.rating = { score, ts: store.now(), agent: conv.handover?.assignee || conv.lastAssignee || null };
+      const thanks = require('./i18n').settingsOf(conv.projectId).csat.thanks;
+      addMessage(conv, { role: 'bot', text: thanks });
+      store.touch(conv); bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
+      return { conversation: conv, outputs: [{ text: thanks }] };
+    }
+  }
   if (conv.status === 'closed') { conv.status = 'bot'; conv.state = {}; conv.handover = null; }
   const userMsg = addMessage(conv, { role: 'user', text: String(text || ''), data: data || undefined });
 
@@ -107,8 +123,9 @@ async function handleInbound({ endpoint, externalId, userId, text, data, profile
 }
 
 // ----- live agent actions -----
-function liveReply(conv, text, agentName = 'Agent') {
-  if (conv.status === 'handover') { conv.status = 'human'; conv.handover = { ...(conv.handover || {}), assignee: agentName, acceptedAt: store.now() }; }
+function liveReply(conv, text, agentName = 'Agent', agentId = null) {
+  if (conv.status === 'handover') { conv.status = 'human'; conv.handover = { ...(conv.handover || {}), assignee: agentName, assigneeId: agentId, acceptedAt: store.now() }; }
+  conv.lastAssignee = agentName;
   const m = addMessage(conv, { role: 'liveAgent', text, data: { agentName } });
   bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
   return m;
@@ -121,4 +138,21 @@ function setStatus(conv, status, note) {
   bus.emit('conversation', { type: 'updated', conversation: summary(conv) });
 }
 
-module.exports = { handleInbound, liveReply, setStatus, summary, startHandover, addMessage };
+function addNote(conv, text, author) {
+  const m = addMessage(conv, { role: 'note', text, data: { author } });
+  return m;
+}
+
+// Close a conversation; optionally ask the customer for a CSAT rating
+function close(conv, agentName) {
+  const s = require('./i18n').settingsOf(conv.projectId);
+  if (agentName) conv.lastAssignee = conv.handover?.assignee || agentName;
+  setStatus(conv, 'closed', 'Conversation closed');
+  if (s.csat.enabled && conv.handoverCount > 0 && !['playground', 'simulator'].includes(conv.endpointId)) {
+    conv.state = { ...(conv.state || {}), awaitingCsat: true };
+    addMessage(conv, { role: 'bot', text: s.csat.question, data: { quickReplies: ['1', '2', '3', '4', '5'], csat: true } });
+    store.touch(conv);
+  }
+}
+
+module.exports = { handleInbound, liveReply, setStatus, summary, startHandover, addMessage, addNote, close };

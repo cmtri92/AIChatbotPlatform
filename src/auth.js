@@ -71,7 +71,7 @@ function can(role, method, path) {
   if (role === 'builder') return true;
   if (role === 'agent') {
     if (read) return !path.startsWith('/export');
-    return /^\/conversations\/[^/]+\/(reply|takeover|release|close)$/.test(path) || /^\/profiles\/[^/]+$/.test(path) && method === 'PUT';
+    return /^\/conversations\/[^/]+\/(reply|takeover|release|close|assign|note|copilot\/(suggest|summary))$/.test(path) || /^\/profiles\/[^/]+$/.test(path) && method === 'PUT';
   }
   if (role === 'viewer') return read && !path.startsWith('/export');
   return false;

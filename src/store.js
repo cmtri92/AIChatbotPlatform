@@ -8,12 +8,12 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, '..', 'data', 'd
 const COLLECTIONS = [
   'projects', 'users', 'settings', 'audit',
   'agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources', 'lexicons',
-  'conversations', 'profiles', 'snapshots', 'simulations', 'simulationRuns',
+  'conversations', 'profiles', 'snapshots', 'simulations', 'simulationRuns', 'cannedResponses', 'xappSessions',
 ];
 // What a project "is" (snapshots, export/import, publishing)
-const PROJECT_COLLECTIONS = ['agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources', 'lexicons'];
+const PROJECT_COLLECTIONS = ['agents', 'flows', 'endpoints', 'knowledgeStores', 'knowledgeSources', 'lexicons', 'cannedResponses'];
 // Everything that belongs to a project (deleted with it)
-const SCOPED_COLLECTIONS = [...PROJECT_COLLECTIONS, 'conversations', 'profiles', 'snapshots', 'simulations', 'simulationRuns'];
+const SCOPED_COLLECTIONS = [...PROJECT_COLLECTIONS, 'conversations', 'profiles', 'snapshots', 'simulations', 'simulationRuns', 'xappSessions'];
 
 let db = {};
 let timer = null;

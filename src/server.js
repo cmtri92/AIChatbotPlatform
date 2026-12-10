@@ -16,7 +16,7 @@ const api = require('./routes/api');
 const PORT = Number(process.env.PORT || 3000);
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '5mb', verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); } }));
 
 // Permissive CORS for the public channel endpoints so the webchat widget can be embedded anywhere.
 app.use('/ep', (req, res, next) => {
@@ -28,6 +28,35 @@ app.use('/ep', (req, res, next) => {
 app.get('/health', (req, res) => res.json({ ok: true, uptime: process.uptime() }));
 app.use('/api', api);
 app.use('/ep', channels.router);
+app.use('/xapp', require('./xapp').router);
+
+// Demo MCP server (Streamable HTTP, JSON responses) used by the seeded AI Agent's MCP tool
+const MCP_TOOLS = [
+  { name: 'check_recalls', description: 'Check open manufacturer recalls for a vehicle by VIN (17 characters).', inputSchema: { type: 'object', properties: { vin: { type: 'string', description: 'Vehicle identification number' } }, required: ['vin'] } },
+  { name: 'available_slots', description: 'List free workshop appointment slots for a date (YYYY-MM-DD).', inputSchema: { type: 'object', properties: { date: { type: 'string' } }, required: ['date'] } },
+];
+app.post('/mock/mcp', (req, res) => {
+  const m = req.body || {};
+  if (!m.id && m.method?.startsWith('notifications/')) return res.sendStatus(202);
+  const ok = (result) => res.json({ jsonrpc: '2.0', id: m.id, result });
+  if (m.method === 'initialize') { res.set('mcp-session-id', 'demo-' + Date.now()); return ok({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'autocare-demo', version: '1.0' } }); }
+  if (m.method === 'tools/list') return ok({ tools: MCP_TOOLS });
+  if (m.method === 'tools/call') {
+    const a = m.params?.arguments || {};
+    if (m.params?.name === 'check_recalls') {
+      const vin = (String(a.vin || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{17}/) || [])[0];
+      if (!vin) return ok({ content: [{ type: 'text', text: 'Please provide the 17-character VIN to check recalls.' }] });
+      const open = vin.charCodeAt(16) % 2 === 0;
+      return ok({ content: [{ type: 'text', text: open ? `VIN ${vin}: 1 open recall — 24V-117 airbag inflator replacement (free, ~1 hour).` : `VIN ${vin}: no open recalls.` }] });
+    }
+    if (m.params?.name === 'available_slots') {
+      const d = (String(a.date || '').match(/\d{4}-\d{2}-\d{2}/) || [new Date(Date.now() + 864e5).toISOString().slice(0, 10)])[0];
+      return ok({ content: [{ type: 'text', text: `Free slots on ${d}: 08:30, 10:00, 13:30, 15:00.` }] });
+    }
+    return res.json({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'Unknown tool' } });
+  }
+  res.json({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
+});
 
 // Demo backend used by the sample flow's HTTP node (stands in for a CRM / DMS)
 const appointments = [];

@@ -131,3 +131,11 @@ table.steps td, table.steps th { padding: 4px; } table.steps input, table.steps 
 .sim-step.bad { border-left-color: var(--bad); background: #fffafa; } .assert { font-size: 12px; } .assert.ok { color: var(--ok); } .assert.no { color: var(--bad); font-weight: 600; }
 .track { background: #f1f5f9; border-radius: 4px; height: 10px; } .fill { background: var(--brand); height: 100%; border-radius: 4px; }
 .gnode .ovl rect.b-visit { fill: #1e293b; stroke: none; } .gnode .ovl rect.b-drop { fill: #dc2626; stroke: none; }
+/* ---- phase 3 ---- */
+.loc-tabs { display: flex; gap: 4px; margin-bottom: 10px; flex-wrap: wrap; } .loc-tabs button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 3px 9px; font: inherit; font-size: 12px; cursor: pointer; } .loc-tabs button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.copilot { background: linear-gradient(135deg, #f5f3ff, #eef2ff); border: 1px solid #ddd6fe; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.reply-box { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; } .reply-box textarea { margin: 0; min-height: 56px; border: 0; padding: 4px; } .reply-box textarea:focus { outline: none; }
+.reply-box.note { background: #fffbeb; border-color: #fcd34d; } .reply-box.note textarea { background: transparent; }
+.canned { border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; background: #fff; max-height: 180px; overflow-y: auto; } .canned .cr { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid var(--line); } .canned .cr:hover { background: var(--brand-2); }
+.pill.q { background: #f0f9ff; color: #0369a1; }
+.msg.note { align-self: center; max-width: 90%; background: #fffbeb; border: 1px dashed #f59e0b; font-size: 13px; }

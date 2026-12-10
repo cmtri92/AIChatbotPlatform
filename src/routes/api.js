@@ -12,6 +12,8 @@ const nlu = require('../nlu');
 const { CHANNELS } = require('../channels');
 const conversations = require('../engine/conversation');
 const simulator = require('../simulator');
+const i18n = require('../engine/i18n');
+const copilot = require('../engine/copilot');
 
 const router = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve().then(() => fn(req, res)).catch((e) => res.status(e.status || 400).json({ error: e.message }));
@@ -77,7 +79,7 @@ const needProject = (req) => need(req.projectId, 'Create a project first');
 router.get('/meta', (req, res) => res.json({
   providers: llm.PROVIDERS, defaultModels: llm.DEFAULT_MODEL, nodeTypes: NODE_TYPES, questionTypes: QUESTION_TYPES,
   systemSlots: ['DATE', 'TIME', 'NUMBER', 'EMAIL', 'PHONE', 'URL'], channels: CHANNELS, roles: auth.ROLES, roleInfo: auth.ROLE_INFO,
-  assertions: simulator.ASSERTIONS, defaultProvider: process.env.DEFAULT_LLM_PROVIDER || 'mock', publicUrl: process.env.PUBLIC_URL || '',
+  assertions: simulator.ASSERTIONS, languages: i18n.LANG_NAMES, defaultProvider: process.env.DEFAULT_LLM_PROVIDER || 'mock', publicUrl: process.env.PUBLIC_URL || '',
   user: req.user, projectId: req.projectId,
 }));
 
@@ -142,7 +144,7 @@ function crud(col, prefix, fields, validateFn) {
   router.delete(`/${col}/:id`, wrap((req, res) => { need(scoped(req, col, req.params.id), 'Not found', 404); res.json({ ok: store.remove(col, req.params.id) }); }));
 }
 
-crud('agents', 'agent', ['name', 'role', 'persona', 'instructions', 'llm', 'tools', 'knowledgeStoreIds', 'handoverEnabled', 'guardrails', 'maxSteps', 'memoryWindow', 'knowledgeTopK', 'avatar'], (d, isNew) => {
+crud('agents', 'agent', ['name', 'role', 'persona', 'instructions', 'llm', 'tools', 'knowledgeStoreIds', 'handoverEnabled', 'handoverQueue', 'handoffAgentIds', 'handoffDescription', 'guardrails', 'maxSteps', 'memoryWindow', 'knowledgeTopK', 'avatar'], (d, isNew) => {
   if (isNew) need(d.name, 'name is required');
   if (d.llm?.provider) need(llm.PROVIDERS.includes(d.llm.provider), `provider must be one of ${llm.PROVIDERS.join(', ')}`);
   if (d.tools) need(Array.isArray(d.tools), 'tools must be an array');
@@ -184,6 +186,23 @@ crud('endpoints', 'ep', ['name', 'channel', 'target', 'config', 'enabled', 'snap
   if (d.snapshotId === '') d.snapshotId = null;
 });
 
+// ---- project settings (languages, copilot, CSAT, queues) ----
+router.get('/settings', (req, res) => res.json(i18n.settingsOf(req.projectId)));
+router.put('/settings', wrap((req, res) => {
+  const p = store.get('projects', req.projectId); need(p, 'No project');
+  const b = req.body || {};
+  const cur = p.settings || {};
+  const next = { ...cur, ...pick(b, ['defaultLocale', 'locales', 'autoTranslate', 'translationAgentId', 'copilotAgentId', 'csat', 'queues']) };
+  if (next.locales) { need(Array.isArray(next.locales) && next.locales.length, 'locales must be a non-empty array'); next.locales = [...new Set(next.locales.map((l) => String(l).slice(0, 5).toLowerCase()))]; }
+  if (next.defaultLocale && next.locales && !next.locales.includes(next.defaultLocale)) next.locales.unshift(next.defaultLocale);
+  if (next.queues) next.queues = [...new Set(next.queues.map((q) => String(q).trim()).filter(Boolean))];
+  store.update('projects', p.id, { settings: next });
+  res.json(i18n.settingsOf(p.id));
+}));
+
+// ---- canned responses (live agent quick replies) ----
+crud('cannedResponses', 'cr', ['title', 'text', 'shortcut', 'queue'], (d, isNew) => { if (isNew) { need(d.title, 'title is required'); need(d.text, 'text is required'); } });
+
 // ---- contact profiles ----
 router.get('/profiles', (req, res) => {
   const q = String(req.query.q || '').toLowerCase();
@@ -211,8 +230,10 @@ router.post('/knowledgeStores/:id/search', wrap((req, res) => { need(scoped(req,
 
 // ======================= conversations & live inbox =======================
 router.get('/conversations', (req, res) => {
-  const { status, channel, endpointId, q } = req.query;
-  let rows = store.list('conversations', (c) => c.projectId === req.projectId && !INTERNAL_ENDPOINTS.has(c.endpointId) && (!status || status.split(',').includes(c.status)) && (!channel || c.channel === channel) && (!endpointId || c.endpointId === endpointId));
+  const { status, channel, endpointId, q, queue, assignee } = req.query;
+  let rows = store.list('conversations', (c) => c.projectId === req.projectId && !INTERNAL_ENDPOINTS.has(c.endpointId) && (!status || status.split(',').includes(c.status)) && (!channel || c.channel === channel) && (!endpointId || c.endpointId === endpointId)
+    && (!queue || (c.handover?.queue || 'default') === queue)
+    && (!assignee || (assignee === 'me' ? c.handover?.assigneeId === req.user.id : assignee === 'unassigned' ? !c.handover?.assigneeId : c.handover?.assigneeId === assignee)));
   if (channel === 'playground') rows = store.list('conversations', (c) => c.projectId === req.projectId && c.endpointId === 'playground');
   if (q) rows = rows.filter((c) => c.messages.some((m) => (m.text || '').toLowerCase().includes(String(q).toLowerCase())));
   res.json(rows.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 300).map(conversations.summary));
@@ -223,10 +244,23 @@ router.get('/conversations/:id', (req, res) => {
 });
 const conv = (req) => { const c = scoped(req, 'conversations', req.params.id); need(c, 'Conversation not found', 404); return c; };
 const agentName = (req) => req.body?.agentName || req.user.name || 'Agent';
-router.post('/conversations/:id/reply', wrap((req, res) => { const c = conv(req); need(req.body?.text, 'text required'); res.json(conversations.liveReply(c, String(req.body.text), agentName(req))); }));
-router.post('/conversations/:id/takeover', wrap((req, res) => { const c = conv(req); if (!c.handover) { c.handover = { requestedAt: store.now(), reason: 'manual takeover' }; c.handoverCount = (c.handoverCount || 0) + 1; } c.handover.assignee = agentName(req); conversations.setStatus(c, 'human', `${c.handover.assignee} joined the conversation`); res.json(conversations.summary(c)); }));
+router.post('/conversations/:id/reply', wrap((req, res) => { const c = conv(req); need(req.body?.text, 'text required'); res.json(conversations.liveReply(c, String(req.body.text), agentName(req), req.user.id)); }));
+router.post('/conversations/:id/takeover', wrap((req, res) => { const c = conv(req); if (!c.handover) { c.handover = { requestedAt: store.now(), queue: 'default', reason: 'manual takeover' }; c.handoverCount = (c.handoverCount || 0) + 1; } c.handover.assignee = agentName(req); c.handover.assigneeId = req.user.id; c.handover.acceptedAt = store.now(); conversations.setStatus(c, 'human', `${c.handover.assignee} joined the conversation`); res.json(conversations.summary(c)); }));
+router.post('/conversations/:id/assign', wrap((req, res) => {
+  const c = conv(req); need(c.handover, 'Conversation is not in the inbox');
+  const uid = req.body?.userId || req.user.id;
+  if (uid !== req.user.id) need(['admin', 'builder'].includes(req.user.role), 'Only admins/builders can assign to others');
+  const u = uid === req.user.id ? req.user : store.get('users', uid); need(u, 'User not found');
+  c.handover.assigneeId = u.id; c.handover.assignee = u.name || u.email;
+  if (req.body?.queue) c.handover.queue = String(req.body.queue);
+  conversations.addMessage(c, { role: 'system', text: `Assigned to ${c.handover.assignee}${req.body?.queue ? ` · queue ${req.body.queue}` : ''}` });
+  conversations.setStatus(c, c.status); res.json(conversations.summary(c));
+}));
+router.post('/conversations/:id/note', wrap((req, res) => { const c = conv(req); need(req.body?.text, 'text required'); res.json(conversations.addNote(c, String(req.body.text), agentName(req))); }));
+router.post('/conversations/:id/copilot/suggest', wrap(async (req, res) => res.json(await copilot.suggest(conv(req)))));
+router.post('/conversations/:id/copilot/summary', wrap(async (req, res) => { const c = conv(req); const s = await copilot.summarize(c); if (c.handover) { c.handover.aiSummary = s; store.touch(c); } res.json({ summary: s }); }));
 router.post('/conversations/:id/release', wrap((req, res) => { const c = conv(req); conversations.setStatus(c, 'bot', 'Conversation returned to the virtual agent'); res.json(conversations.summary(c)); }));
-router.post('/conversations/:id/close', wrap((req, res) => { const c = conv(req); conversations.setStatus(c, 'closed', 'Conversation closed'); res.json(conversations.summary(c)); }));
+router.post('/conversations/:id/close', wrap((req, res) => { const c = conv(req); conversations.close(c, agentName(req)); res.json(conversations.summary(c)); }));
 router.delete('/conversations/:id', wrap((req, res) => { conv(req); res.json({ ok: store.remove('conversations', req.params.id) }); }));
 
 // ---- playground ----
@@ -273,7 +307,7 @@ router.get('/analytics', (req, res) => {
     for (const m of c.messages) {
       if (m.role !== 'user' || !m.nlu) continue;
       if (!m.nlu.answered) { nluMsgs++; if (!m.nlu.intent) unrecognized++; }
-      if (m.nlu.intent && !seen.has(m.nlu.intent)) { seen.add(m.nlu.intent); intents[m.nlu.intent] = (intents[m.nlu.intent] || 0) + 1; }
+      if (m.nlu.intent && !m.nlu.answered && !seen.has(m.nlu.intent)) { seen.add(m.nlu.intent); intents[m.nlu.intent] = (intents[m.nlu.intent] || 0) + 1; }
     }
     for (const g of c.goals || []) goals[g.name] = (goals[g.name] || 0) + 1;
   }
@@ -286,6 +320,18 @@ router.get('/analytics', (req, res) => {
     goalRate: rows.length ? Math.round((rows.filter((c) => c.goals?.length).length / rows.length) * 1000) / 10 : null,
     recognitionRate: nluMsgs ? Math.round(((nluMsgs - unrecognized) / nluMsgs) * 1000) / 10 : null,
     profiles: store.list('profiles', (p) => p.projectId === req.projectId).length,
+    csat: (() => {
+      const rated = rows.filter((c) => c.rating?.score);
+      const dist = [1, 2, 3, 4, 5].map((n) => rated.filter((c) => c.rating.score === n).length);
+      return { count: rated.length, avg: rated.length ? Math.round((rated.reduce((a, c) => a + c.rating.score, 0) / rated.length) * 10) / 10 : null, dist };
+    })(),
+    agents: Object.values(rows.filter((c) => c.handover?.assignee || c.lastAssignee).reduce((acc, c) => {
+      const n = c.handover?.assignee || c.lastAssignee;
+      const a = (acc[n] ||= { name: n, handled: 0, ratings: [] });
+      a.handled++; if (c.rating?.score) a.ratings.push(c.rating.score);
+      return acc;
+    }, {})).map((a) => ({ name: a.name, handled: a.handled, avgCsat: a.ratings.length ? Math.round((a.ratings.reduce((x, y) => x + y, 0) / a.ratings.length) * 10) / 10 : null })),
+    locales: rows.reduce((acc, c) => { if (c.locale) acc[c.locale] = (acc[c.locale] || 0) + 1; return acc; }, {}),
   });
 });
 

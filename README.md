@@ -8,14 +8,16 @@ A self-hosted platform, similar in spirit to Cognigy, for **building, deploying 
 
 | Area | Capabilities |
 |---|---|
-| **AI Agents** | Persona, role and job instructions. Agentic tool-calling loop (multi-step). Custom HTTP tools. Built-in tools: `knowledge_search`, `update_context`, `handover_to_human`, `exit_agent`. Guardrails (blocked phrases). Per-agent conversation memory. |
+| **AI Agents** | Persona, role and job instructions. Agentic tool-calling loop (multi-step). Custom HTTP tools and **MCP servers**: every tool of a Model Context Protocol server (Streamable HTTP) becomes an agent tool. **AI-to-AI handover**: an agent passes the conversation to a specialist agent along with a handover note, and the specialist keeps it. Built-in tools: `knowledge_search`, `update_context`, `handover_to_human`, `handover_to_agent`, `exit_agent`. Guardrails (blocked phrases). Per-agent conversation memory. |
 | **LLM gateway** | OpenAI, Azure OpenAI, any OpenAI-compatible server (vLLM, LiteLLM, Ollama, Groq…), Anthropic Claude, plus an offline **mock** provider so everything runs without API keys. |
 | **Flows** | Cognigy-style vertical flow chart with "+" insertion and a node editor panel. 18 node types (see [Node reference](#node-reference)): Say with rich media, Question (12 answer types with re-prompts and escalation), If, Lookup, Go To, Execute Flow (sub-flows), Code (JavaScript), Add to Context, Update Profile, Goal, HTTP Request, AI Agent, LLM Prompt, AI Router, Search Extract Output, Sleep, Handover, End. |
 | **NLU** | Per-flow **intents** with example sentences (lexical or LLM classifier, with a test bench). **Lexicons** for custom slots (keyphrases and synonyms). **System slots:** DATE (understands "tomorrow", "next friday", 20/12, "ngày mai"), TIME, NUMBER, EMAIL, PHONE, URL. Available as `{{input.intent}}` and `{{input.slots.X}}`. |
 | **Contact Profiles** | Persistent memory per user across conversations (`{{profile.x}}`). Filled by Question nodes or Update Profile nodes, visible to AI Agents, and editable or erasable in the console. |
 | **Knowledge AI** | Knowledge stores. Ingest text, files or web URLs. Paragraph-aware chunking and BM25 retrieval (RAG), with a retrieval test bench. |
-| **Endpoints (channels)** | **Webchat**: embeddable widget with realtime updates, quick replies, buttons, galleries, lists, images, a date picker, knowledge sources and session persistence. Also **REST**, **generic webhook** (sync or async callback), **Telegram** and **WhatsApp Cloud API**. Rich messages fall back to text on text-only channels. |
-| **Live Inbox** | Human handover, realtime agent inbox, accept, reply, return to bot, close. Agent replies are delivered back on the original channel. |
+| **Endpoints (channels)** | **Webchat**: embeddable widget with realtime updates, quick replies, buttons, galleries, lists, images, a date picker, xApps, knowledge sources and session persistence. Also **REST**, **generic webhook** (sync or async callback), **Telegram**, **WhatsApp Cloud API**, **Facebook Messenger** (signed webhooks, generic and button templates), **Zalo OA** (OA API v3, signature check) and **Microsoft Teams** (Bot Framework JWT verification, hero cards and carousels). Rich messages are mapped to each platform, with a text fallback. |
+| **Live Inbox** | Human handover into **queues** with All / Unassigned / Mine views, waiting time and assignment. An **AI Copilot** writes a case summary at handover and **suggests replies** grounded in the knowledge base. **Canned responses** (type `/` in the reply box). **Internal notes** the customer never sees. A **CSAT survey** (1–5) after an agent closes the chat, with per-agent CSAT in Insights. Agent replies are delivered on the customer's original channel. |
+| **Multi-language** | Each project has supported languages. The customer's language is detected from their messages or set with `data-lang` on the widget. Every text in a node can be translated (language tabs in the node editor). Optional LLM **auto-translation** covers untranslated content and intent matching. AI Agents always reply in the customer's language. |
+| **xApps** | Mini-apps that open from the chat: a **form builder** (text, email, number, date, select, checkbox…) or your own **HTML** that calls `XApp.submit({...})`. The submitted data goes into the flow (`{{context.claim.email}}`). Links are one-time and expire, pages are sandboxed, and data is validated on the server. They open in an overlay in the webchat, or as a link on other channels. |
 | **Projects** | Several bots or brands in one installation, each with its own agents, flows, NLU, knowledge, endpoints, conversations, profiles, analytics and tests. Create a project empty or from the demo, and copy between projects with export/import (ids are remapped). |
 | **Users & roles** | Email/password login (scrypt hashes, signed session tokens). Four roles: **admin** (everything), **builder** (build and deploy), **agent** (live inbox), **viewer** (read-only). Changing a role or password signs that user out everywhere. Full **audit log** of who changed what. |
 | **Releases (draft vs live)** | **Publish** freezes the current draft into a snapshot and deploys it to endpoints. Customers keep getting that version while you keep editing. Each endpoint shows whether it runs the *live draft* or a release, and you can roll back by deploying an older snapshot. |
@@ -28,7 +30,7 @@ A self-hosted platform, similar in spirit to Cognigy, for **building, deploying 
 ```bash
 npm install
 npm start            # http://localhost:3000  (console token: admin)
-npm test             # 43 end-to-end checks with the mock LLM
+npm test             # 55 end-to-end checks with the mock LLM
 ```
 
 - **Console:** http://localhost:3000. Sign in as `admin@mychatbot.local`. The password comes from `ADMIN_PASSWORD`, then `ADMIN_TOKEN`, and defaults to `admin`; change it from the user menu (bottom left).
@@ -40,7 +42,12 @@ On first start, a demo project is seeded: **AutoCare Service Center**. It includ
 - a **Booking** sub-flow that pre-fills the service, date and car from the first message using slots and a Code node, remembers returning customers in their contact profile, shows a service gallery and a date picker, books through an HTTP API, records the `appointment_booked` goal, and escalates to a human after 3 invalid answers;
 - a lexicon, a knowledge base, a webchat endpoint and a REST endpoint.
 
-Try it: *"I need an oil change tomorrow"*. Then come back later as the same user and notice that it remembers you.
+Try it: *"I need an oil change tomorrow"*. Then come back later as the same user and notice that it remembers you. More to try:
+
+- *"Warranty claim"* opens an **xApp** claim form.
+- `demo.html?lang=vi`, or writing *"xin chào"*, switches to **Vietnamese**.
+- On the REST endpoint, *"check recalls for VIN 1HGCM82633A004352"* uses the demo **MCP server**, and *"my repair failed again, is it covered by warranty?"* makes Ava **hand over to Kai**, the warranty specialist agent.
+- *"Talk to a human"* sends you to the **Live Inbox**, with a Copilot summary, suggested replies and canned responses. Closing the chat triggers a CSAT survey.
 
 ### Use a real LLM
 
@@ -72,6 +79,9 @@ docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 | Webhook | `POST /ep/{id}/webhook` `{sessionId, text}` | With `callbackUrl` set, replies are POSTed asynchronously; optional `x-webhook-secret` |
 | Telegram | `POST /ep/{id}/telegram` | `setWebhook` to this URL; optional secret token |
 | WhatsApp | `GET/POST /ep/{id}/whatsapp` | Meta Cloud API; verify token + access token + phone number ID |
+| Messenger | `GET/POST /ep/{id}/messenger` | Page access token; app secret verifies `X-Hub-Signature-256` |
+| Zalo OA | `POST /ep/{id}/zalo` | OA access token; app ID + OA secret key verify `X-ZEvent-Signature` |
+| Microsoft Teams | `POST /ep/{id}/teams` | Azure Bot messaging endpoint; app ID / password (+ tenant ID) |
 
 ## Architecture
 
@@ -118,7 +128,8 @@ The design is modelled on Cognigy.AI. Every text field supports `{{templates}}`.
 
 | Group | Node | What it does | Exits |
 |---|---|---|---|
-| Basic | **Say** | Sends text, quick replies and rich media (`buttons`, `gallery`, `list`, `image`, `datePicker`) | next |
+| Basic | **xApp** | Opens a form or HTML mini-app and waits for the submitted data (stored in context) | next, escalate |
+| | **Say** | Sends text, quick replies and rich media (`buttons`, `gallery`, `list`, `image`, `datePicker`) | next |
 | | **Question** | Asks and waits. Types: `text`, `yesNo`, `number`, `date`, `time`, `email`, `phone`, `url`, `slot`, `intent`, `regex`, `llm` (LLM entity extraction). Stores the answer in context and/or the contact profile, re-prompts invalid answers, and can escalate after N attempts | next, escalate |
 | | **End** | Closing message. By default the next message starts in the endpoint's main flow again | — |
 | | **Sleep** | Pause (max 5 s) | next |
@@ -165,6 +176,8 @@ curl -s -X POST $URL/api/simulations/run-all -H "authorization: Bearer $ADMIN_TO
 - `POST /publish {name, endpointIds[]}`, plus `snapshotId` on endpoints (deploy a release, or `""` for the live draft)
 - `simulations` CRUD, `POST /simulations/:id/run`, `POST /simulations/run-all`, `POST /simulations/from-conversation`, `GET /simulations/:id/runs`
 - `projects` CRUD (admin), `users` CRUD (admin), `GET /audit` (admin), `GET /auth/me`, `POST /auth/password`
+- `GET/PUT /settings` (languages, copilot, CSAT, queues) and `cannedResponses` CRUD
+- Inbox: `GET /conversations?queue=&assignee=me|unassigned`, plus `POST /conversations/:id/{assign|note|copilot/suggest|copilot/summary}`
 - `GET/POST /snapshots`, `POST /snapshots/:id/restore`, `GET /export`, `POST /import`
 - `GET /events` (SSE stream)
 

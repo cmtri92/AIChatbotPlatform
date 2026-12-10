@@ -18,7 +18,7 @@
 <main>
   <h1>Car service, without the wait.</h1>
   <p>This is a demo website. The chat bubble in the bottom-right corner is the MyChatBot webchat widget, connected to the first webchat endpoint of your project.</p>
-  <div class="note">Use another endpoint with <code>demo.html?endpoint=ep_xxx</code>. Reset the session with <code>MyChatBot.resetSession()</code> in the browser console.</div>
+  <div class="note">Use another endpoint with <code>demo.html?endpoint=ep_xxx</code> (add <code>&amp;lang=vi</code> for Vietnamese). Reset the session with <code>MyChatBot.resetSession()</code> in the browser console.</div>
 </main>
 <script>
   (async function () {
@@ -29,6 +29,7 @@
     }
     if (!ep) { document.querySelector('.note').textContent = 'No webchat endpoint found — create one in the console, or log in to the console first.'; return; }
     var s = document.createElement('script'); s.src = '/webchat/widget.js'; s.setAttribute('data-endpoint', ep); s.setAttribute('data-open', 'true');
+    var lang = new URLSearchParams(location.search).get('lang'); if (lang) s.setAttribute('data-lang', lang);
     document.body.appendChild(s);
   })();
 </script>

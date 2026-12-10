@@ -6,13 +6,16 @@
 //  webhook  – generic inbound webhook; replies POSTed to config.callbackUrl (or returned sync)
 //  telegram – Telegram Bot API webhook
 //  whatsapp – WhatsApp Cloud API (Meta) webhook
+//  messenger, zalo, teams – see ./extra.js
 const express = require('express');
 const store = require('../store');
 const { bus, openSSE } = require('../bus');
 const { handleInbound } = require('../engine/conversation');
 const { httpRequest } = require('../util/http');
+const extra = require('./extra');
 
-const CHANNELS = ['webchat', 'rest', 'webhook', 'telegram', 'whatsapp'];
+const CHANNELS = ['webchat', 'rest', 'webhook', 'telegram', 'whatsapp', 'messenger', 'zalo', 'teams'];
+const PUSH_CHANNELS = ['telegram', 'whatsapp', 'webhook', 'messenger', 'zalo', 'teams'];
 const OUTBOUND_ROLES = new Set(['bot', 'liveAgent']);
 
 function getEndpoint(req, res, channel) {
@@ -30,7 +33,7 @@ async function deliver(conv, message) {
   const cfg = ep.config || {};
   try {
     if (ep.channel === 'telegram' && cfg.telegramBotToken) {
-      let text = message.text;
+      let text = extra.richToText(message);
       const qr = message.data?.quickReplies;
       const body = { chat_id: conv.externalId, text };
       if (qr?.length) body.reply_markup = { keyboard: [qr.map((q) => ({ text: q }))], one_time_keyboard: true, resize_keyboard: true };
@@ -39,18 +42,20 @@ async function deliver(conv, message) {
       await httpRequest({
         method: 'POST', url: `https://graph.facebook.com/v21.0/${cfg.whatsappPhoneNumberId}/messages`,
         headers: { authorization: `Bearer ${cfg.whatsappToken}` },
-        body: { messaging_product: 'whatsapp', to: conv.externalId, type: 'text', text: { body: message.text } },
+        body: { messaging_product: 'whatsapp', to: conv.externalId, type: 'text', text: { body: extra.richToText(message) } },
       });
     } else if (ep.channel === 'webhook' && cfg.callbackUrl) {
       await httpRequest({
         method: 'POST', url: cfg.callbackUrl, headers: cfg.callbackHeaders || {},
-        body: { endpointId: ep.id, sessionId: conv.externalId, userId: conv.userId, role: message.role, text: message.text, data: message.data || null, ts: message.ts },
+        body: { endpointId: ep.id, sessionId: conv.externalId, userId: conv.userId, role: message.role, text: message.text, textFallback: extra.richToText(message), data: message.data || null, ts: message.ts },
       });
+    } else if (extra.DELIVER[ep.channel]) {
+      await extra.DELIVER[ep.channel](ep, conv, message);
     }
   } catch (e) { console.error(`[deliver ${ep.channel}]`, e.message); }
 }
 bus.on('message', ({ conversationId, channel, message }) => {
-  if (!OUTBOUND_ROLES.has(message.role) || !['telegram', 'whatsapp', 'webhook'].includes(channel)) return;
+  if (!OUTBOUND_ROLES.has(message.role) || !PUSH_CHANNELS.includes(channel)) return;
   const conv = store.get('conversations', conversationId);
   if (conv) deliver(conv, message);
 });
@@ -80,7 +85,7 @@ router.get('/:endpointId/webchat/stream', (req, res) => {
 router.get('/:endpointId/webchat/history', (req, res) => {
   const ep = getEndpoint(req, res, 'webchat'); if (!ep) return;
   const conv = store.list('conversations', (c) => c.endpointId === ep.id && c.externalId === String(req.query.sessionId || '')).pop();
-  res.json({ messages: (conv?.messages || []).filter((m) => m.role !== 'system').slice(-50).map((m) => ({ role: m.role, text: m.text, data: m.data || null, ts: m.ts })) });
+  res.json({ messages: (conv?.messages || []).filter((m) => OUTBOUND_ROLES.has(m.role) || m.role === 'user').slice(-50).map((m) => ({ role: m.role, text: m.text, data: m.data || null, ts: m.ts })) });
 });
 router.post('/:endpointId/webchat/message', async (req, res) => {
   const ep = getEndpoint(req, res, 'webchat'); if (!ep) return;
@@ -105,7 +110,7 @@ router.get('/:endpointId/sessions/:sessionId/messages', (req, res) => {
   const conv = store.list('conversations', (c) => c.endpointId === ep.id && c.externalId === req.params.sessionId).pop();
   if (!conv) return res.status(404).json({ error: 'Session not found' });
   const since = req.query.since || '';
-  res.json({ status: conv.status, messages: conv.messages.filter((m) => m.role !== 'system' && m.ts > since).map((m) => ({ id: m.id, role: m.role, text: m.text, data: m.data || null, ts: m.ts })) });
+  res.json({ status: conv.status, messages: conv.messages.filter((m) => (OUTBOUND_ROLES.has(m.role) || m.role === 'user') && m.ts > since).map((m) => ({ id: m.id, role: m.role, text: m.text, data: m.data || null, ts: m.ts })) });
 });
 
 // Generic webhook
@@ -153,5 +158,7 @@ router.post('/:endpointId/whatsapp', (req, res) => {
     handleInbound({ endpoint: ep, externalId: m.from, userId: m.from, text, profile: { name } }).catch((e) => console.error(e));
   }
 });
+
+router.use(extra.router);
 
 module.exports = { router, CHANNELS, deliver };
